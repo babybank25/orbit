@@ -1,0 +1,63 @@
+:root {
+  --bg-color: rgba(30, 30, 30, 0.7);
+  --selected-bg: rgba(100, 200, 255, 0.9);
+  --text-color: #ffffff;
+  --item-size: 60px;
+  --center-size: 40px;
+  --radius: 120px; /* Radius from center to item */
+}
+
+body, html {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  /* Make the body background transparent */
+  background-color: transparent !important;
+  font-family: "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  user-select: none;
+}
+
+#radial-container {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.center-dot {
+  position: absolute;
+  width: var(--center-size);
+  height: var(--center-size);
+  background-color: var(--bg-color);
+  border-radius: 50%;
+  backdrop-filter: blur(4px);
+}
+
+.radial-item {
+  position: absolute;
+  width: var(--item-size);
+  height: var(--item-size);
+  background-color: var(--bg-color);
+  border-radius: 50%;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  color: var(--text-color);
+  font-size: 12px;
+  font-weight: 600;
+  backdrop-filter: blur(4px);
+  transition: all 0.1s ease-in-out;
+  box-shadow: 0 4px 6px rgba(0,0,0,0.3);
+  text-transform: uppercase;
+}
+
+.radial-item.selected {
+  background-color: var(--selected-bg);
+  transform: scale(1.15) !important;
+  color: #000000;
+  box-shadow: 0 0 15px var(--selected-bg);
+}

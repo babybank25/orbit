@@ -1,0 +1,312 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import {
+  applyOverlayConfigReload,
+  applyOverlayHidden,
+  applyOverlayShowUpdate,
+} from "./overlayEventState";
+import { findHoveredRadialSector, type RadialSectorItem } from "./overlayHitTest";
+
+interface OverlayItem {
+  direction: string;
+  label: string;
+  action_type: string;
+  icon: string;
+}
+
+interface OverlayPayload {
+  items: number;
+  selected: string | null;
+  action_items: OverlayItem[];
+  deadzone_px: number;
+  radius_px: number;
+  show_labels: boolean;
+  animation_speed: string;
+  hover_effects: boolean;
+}
+
+interface OverlayPointerMovePayload {
+  x: number;
+  y: number;
+}
+
+interface OverlayConfig {
+  items: number;
+  radius_px: number;
+  show_labels: boolean;
+  theme: string;
+  animation_speed: string;
+  hover_effects: boolean;
+}
+
+type ActionConfig =
+  | { type: "open_url"; label: string; value: string }
+  | { type: "open_app"; label: string; value: string }
+  | { type: "open_folder"; label: string; value: string }
+  | { type: "hotkey"; label: string; value: string }
+  | { type: "paste_text"; label: string; value: string };
+
+interface AppConfig {
+  trigger: {
+    deadzone_px: number;
+  };
+  overlay: OverlayConfig;
+  actions: Record<string, ActionConfig>;
+}
+
+declare global {
+  interface Window {
+    __orbitApplyOverlayPayload?: (payload: OverlayPayload, mode?: string) => void;
+  }
+}
+
+// Direction → [angle_deg from top, radius_px]
+// 0° = up, clockwise
+const DIR_ANGLES: Record<string, number> = {
+  up: 0,
+  up_right: 45,
+  right: 90,
+  down_right: 135,
+  down: 180,
+  down_left: 225,
+  left: 270,
+  up_left: 315,
+};
+
+const RADIUS_8 = 128;  // radius for 8 items
+const RADIUS_4 = 118;  // radius for 4 items
+
+const menu = document.getElementById("menu")!;
+let isVisible = false;
+let hoveredItemId: string | null = null;
+let selectedItemId: string | null = null;
+let hoverItems: RadialSectorItem[] = [];
+let hoverItemCount = 8;
+let hoverDeadzonePx = 24;
+
+function applyState(nextState: { isVisible: boolean; hoveredItemId: string | null }) {
+  isVisible = nextState.isVisible;
+  hoveredItemId = nextState.hoveredItemId;
+}
+
+for (const eventName of ["contextmenu", "mousedown", "mouseup", "click", "auxclick"]) {
+  window.addEventListener(eventName, (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+  }, { capture: true });
+}
+
+function degToRad(deg: number) {
+  return (deg * Math.PI) / 180;
+}
+
+function buildPayloadFromConfig(config: AppConfig): OverlayPayload {
+  const order = config.overlay.items === 4
+    ? ["up", "right", "down", "left"]
+    : ["up", "up_right", "right", "down_right", "down", "down_left", "left", "up_left"];
+
+  const action_items = order.flatMap((direction) => {
+    const action = config.actions[direction];
+    if (!action) {
+      return [];
+    }
+
+    const icon = action.type === "open_url"
+      ? "language"
+      : action.type === "open_app"
+        ? "apps"
+        : action.type === "open_folder"
+          ? "folder_open"
+          : action.type === "hotkey"
+            ? "keyboard"
+            : "content_paste";
+
+    return [{
+      direction,
+      label: action.label,
+      action_type: action.type,
+      icon,
+    }];
+  });
+
+  return {
+    items: config.overlay.items,
+    selected: null,
+    action_items,
+    deadzone_px: config.trigger.deadzone_px,
+    radius_px: config.overlay.radius_px,
+    show_labels: config.overlay.show_labels,
+    animation_speed: config.overlay.animation_speed ?? "fast",
+    hover_effects: config.overlay.hover_effects ?? true,
+  };
+}
+
+// Maps animation_speed setting → duration in ms for CSS
+const SPEED_MAP: Record<string, string> = {
+  off: "0ms",
+  fast: "120ms",
+  normal: "200ms",
+  slow: "320ms",
+};
+
+// Applies animation_speed and hover_effects from payload to CSS custom properties.
+// index.html CSS reads --anim-speed and --hover-disc-opacity to respond.
+function applyOverlaySettings(payload: OverlayPayload) {
+  const root = document.documentElement;
+  const speedMs = SPEED_MAP[payload.animation_speed] ?? "120ms";
+  root.style.setProperty("--anim-speed", speedMs);
+  // --hover-effects: 1 = enabled (disc visible on hover), 0 = disabled
+  root.style.setProperty("--hover-effects", payload.hover_effects ? "1" : "0");
+}
+
+function setHoveredItem(nextHovered: string | null) {
+  if (hoveredItemId === nextHovered) {
+    return;
+  }
+  hoveredItemId = nextHovered;
+  menu.querySelectorAll<HTMLElement>(".radial-item").forEach((el) => {
+    el.classList.toggle("is-hovered", el.dataset.dir === hoveredItemId);
+  });
+}
+
+function updateHover(mouseX: number, mouseY: number) {
+  if (selectedItemId) {
+    return;
+  }
+  setHoveredItem(findHoveredRadialSector(mouseX, mouseY, hoverItems, {
+    centerX: menu.clientWidth / 2,
+    centerY: menu.clientHeight / 2,
+    deadzonePx: hoverDeadzonePx,
+    items: hoverItemCount,
+  }));
+}
+
+function updateHoverFromPointerEvent(event: PointerEvent) {
+  if (!isVisible) {
+    return;
+  }
+  const rect = menu.getBoundingClientRect();
+  updateHover(event.clientX - rect.left, event.clientY - rect.top);
+}
+
+function renderItems(payload: OverlayPayload) {
+  const { action_items, selected, items, deadzone_px, radius_px, show_labels } = payload;
+  selectedItemId = selected;
+  const radius = radius_px ?? (items === 8 ? RADIUS_8 : RADIUS_4);
+  const isLabelVisible = show_labels ?? true;
+  const desiredDirs = new Set(action_items.map((item) => item.direction));
+  hoverItems = action_items.map((item) => ({
+    id: item.direction,
+    action: true,
+  }));
+  hoverItemCount = items;
+  hoverDeadzonePx = deadzone_px;
+
+  menu.querySelectorAll<HTMLElement>(".radial-item").forEach((el) => el.remove());
+
+  action_items.forEach((item) => {
+    const angleDeg = DIR_ANGLES[item.direction] ?? 0;
+    const angleRad = degToRad(angleDeg - 90); // -90 so 0° is top
+    const tx = Math.cos(angleRad) * radius;
+    const ty = Math.sin(angleRad) * radius;
+
+    const isSelected = selected === item.direction;
+    const isActive = isSelected || item.direction === hoveredItemId;
+    const el = document.createElement("div");
+    el.className = "radial-item";
+    el.dataset.dir = item.direction;
+
+    const icon = document.createElement("span");
+    icon.className = "msr material-symbols-rounded";
+    icon.textContent = item.icon;
+
+    const label = document.createElement("span");
+    label.className = "item-label";
+    label.textContent = item.label;
+
+    el.appendChild(icon);
+    el.appendChild(label);
+    menu.appendChild(el);
+
+    if (label) {
+      label.style.display = isLabelVisible ? "" : "none";
+    }
+
+    // Update position via CSS custom properties
+    el.style.setProperty("--tx", `${tx}px`);
+    el.style.setProperty("--ty", `${ty}px`);
+
+    // Update selection state
+    el.classList.toggle("selected", isSelected);
+    el.classList.toggle("is-hovered", isActive);
+  });
+
+  if (hoveredItemId && !desiredDirs.has(hoveredItemId)) {
+    setHoveredItem(null);
+  }
+}
+
+window.addEventListener("pointermove", updateHoverFromPointerEvent, { capture: true });
+document.addEventListener("pointermove", updateHoverFromPointerEvent, { capture: true });
+
+async function bootstrapMenu() {
+  try {
+    const config = await invoke<AppConfig>("get_config");
+    const payload = buildPayloadFromConfig(config);
+    applyOverlaySettings(payload);
+    renderItems(payload);
+  } catch {
+    // The overlay-update event will still populate the menu if config load fails.
+  }
+}
+
+function applyOverlayPayload(payload: OverlayPayload, animateOpen: boolean) {
+  applyOverlaySettings(payload);
+  const wasVisible = isVisible;
+  applyState(applyOverlayShowUpdate({ isVisible, hoveredItemId }, payload));
+  renderItems(payload);
+  if (animateOpen && !wasVisible) {
+    menu.style.animation = "";
+    void menu.offsetWidth;
+    const root = document.documentElement;
+    const speed = root.style.getPropertyValue("--anim-speed");
+    if (speed !== "0ms") {
+      menu.style.animation = `menuIn ${speed || "120ms"} cubic-bezier(0.2, 0.8, 0.2, 1) both`;
+    } else {
+      menu.style.opacity = "1";
+      menu.style.transform = "scale(1)";
+    }
+  }
+}
+
+window.__orbitApplyOverlayPayload = (payload: OverlayPayload, mode?: string) => {
+  applyOverlayPayload(payload, mode === "show");
+};
+
+// Listen for overlay updates from Rust
+listen<OverlayPayload>("overlay-update", (event) => {
+  applyOverlayPayload(event.payload, true);
+});
+
+listen<OverlayPayload>("overlay-config-reload", (event) => {
+  applyOverlaySettings(event.payload);
+  applyState(applyOverlayConfigReload({ isVisible, hoveredItemId }, event.payload));
+  renderItems(event.payload);
+});
+
+listen<OverlayPointerMovePayload>("overlay-pointer-move", (event) => {
+  if (isVisible) {
+    updateHover(event.payload.x, event.payload.y);
+  }
+});
+
+// Reset animation state when overlay is hidden by Rust
+// This ensures menuIn plays every time the overlay is shown, not just the first time
+listen<void>("overlay-hidden", () => {
+  applyState(applyOverlayHidden({ isVisible, hoveredItemId }));
+  selectedItemId = null;
+  setHoveredItem(null);
+  menu.style.animation = "";
+});
+
+void bootstrapMenu();

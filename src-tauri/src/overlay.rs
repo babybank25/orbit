@@ -1,0 +1,385 @@
+use crate::app::append_runtime_trace;
+use crate::config::{ActionConfig, AppConfig, Direction};
+use crate::input::Point;
+use serde::Serialize;
+use tauri::{Emitter, PhysicalPosition, WebviewWindow};
+use tracing::{error, info};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetWindowLongW, SetWindowLongW, GWL_EXSTYLE, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+};
+
+pub const OVERLAY_SIZE: i32 = 440;
+pub const OVERLAY_HALF_SIZE: i32 = OVERLAY_SIZE / 2;
+
+#[derive(Clone, Serialize)]
+pub struct OverlayItem {
+    pub direction: String,
+    pub label: String,
+    pub action_type: String,
+    pub icon: String,
+}
+
+#[derive(Clone, Serialize)]
+pub struct OverlayPointerMovePayload {
+    pub x: i32,
+    pub y: i32,
+}
+
+#[derive(Clone, Serialize)]
+pub struct OverlayPayload {
+    pub items: u8,
+    pub selected: Option<Direction>,
+    pub action_items: Vec<OverlayItem>,
+    pub deadzone_px: f64,
+    pub radius_px: f64,
+    pub show_labels: bool,
+    pub animation_speed: String,
+    pub hover_effects: bool,
+}
+
+fn direction_to_icon(action: &ActionConfig) -> String {
+    match action {
+        ActionConfig::OpenUrl { .. } => "language".to_string(),
+        ActionConfig::OpenApp { .. } => "apps".to_string(),
+        ActionConfig::OpenFolder { .. } => "folder_open".to_string(),
+        ActionConfig::Hotkey { .. } => "keyboard".to_string(),
+        ActionConfig::PasteText { .. } => "content_paste".to_string(),
+    }
+}
+
+fn direction_to_key(dir: Direction) -> String {
+    match dir {
+        Direction::Up => "up".to_string(),
+        Direction::UpRight => "up_right".to_string(),
+        Direction::Right => "right".to_string(),
+        Direction::DownRight => "down_right".to_string(),
+        Direction::Down => "down".to_string(),
+        Direction::DownLeft => "down_left".to_string(),
+        Direction::Left => "left".to_string(),
+        Direction::UpLeft => "up_left".to_string(),
+    }
+}
+
+fn build_action_items(config: &AppConfig) -> Vec<OverlayItem> {
+    let order = if config.overlay.items == 4 {
+        vec![
+            Direction::Up,
+            Direction::Right,
+            Direction::Down,
+            Direction::Left,
+        ]
+    } else {
+        vec![
+            Direction::Up,
+            Direction::UpRight,
+            Direction::Right,
+            Direction::DownRight,
+            Direction::Down,
+            Direction::DownLeft,
+            Direction::Left,
+            Direction::UpLeft,
+        ]
+    };
+
+    order
+        .into_iter()
+        .filter_map(|dir| {
+            config.actions.get(&dir).map(|action| {
+                let label = match action {
+                    ActionConfig::OpenUrl { label, .. }
+                    | ActionConfig::OpenApp { label, .. }
+                    | ActionConfig::OpenFolder { label, .. }
+                    | ActionConfig::Hotkey { label, .. }
+                    | ActionConfig::PasteText { label, .. } => label.clone(),
+                };
+                let action_type = match action {
+                    ActionConfig::OpenUrl { .. } => "open_url",
+                    ActionConfig::OpenApp { .. } => "open_app",
+                    ActionConfig::OpenFolder { .. } => "open_folder",
+                    ActionConfig::Hotkey { .. } => "hotkey",
+                    ActionConfig::PasteText { .. } => "paste_text",
+                }
+                .to_string();
+                OverlayItem {
+                    direction: direction_to_key(dir),
+                    label,
+                    action_type,
+                    icon: direction_to_icon(action),
+                }
+            })
+        })
+        .collect()
+}
+
+fn trace_overlay_payload(event_name: &str, payload: &OverlayPayload) {
+    let items = payload
+        .action_items
+        .iter()
+        .map(|item| format!("{}={}", item.direction, item.label))
+        .collect::<Vec<_>>()
+        .join(",");
+    append_runtime_trace(&format!(
+        "{} items={} selected={:?} actions=[{}]",
+        event_name, payload.items, payload.selected, items
+    ));
+}
+
+fn apply_overlay_payload<R: tauri::Runtime>(
+    window: &WebviewWindow<R>,
+    event_name: &str,
+    mode: &str,
+    payload: OverlayPayload,
+) {
+    trace_overlay_payload(event_name, &payload);
+
+    let payload_json = match serde_json::to_string(&payload) {
+        Ok(json) => json,
+        Err(e) => {
+            append_runtime_trace(&format!("{}.serialize.err {}", event_name, e));
+            return;
+        }
+    };
+    let mode_json = serde_json::to_string(mode).unwrap_or_else(|_| "\"update\"".to_string());
+    let script = format!(
+        "window.__orbitApplyOverlayPayload && window.__orbitApplyOverlayPayload({}, {});",
+        payload_json, mode_json
+    );
+    if let Err(e) = window.eval(script) {
+        append_runtime_trace(&format!("{}.eval.err {}", event_name, e));
+    }
+
+    let event = if mode == "reload" {
+        "overlay-config-reload"
+    } else {
+        "overlay-update"
+    };
+    if let Err(e) = window.emit(event, payload) {
+        error!("Failed to emit {}: {}", event, e);
+        append_runtime_trace(&format!("{}.emit.err {}", event_name, e));
+    }
+}
+
+pub fn setup_overlay(window: &WebviewWindow) {
+    append_runtime_trace("overlay.setup.begin");
+    if let Err(e) = window.set_focusable(false) {
+        error!("Failed to make overlay unfocusable: {}", e);
+        append_runtime_trace(&format!("overlay.setup.focusable.err {}", e));
+    }
+    if let Err(e) = window.set_ignore_cursor_events(true) {
+        error!("Failed to make overlay click-through: {}", e);
+        append_runtime_trace(&format!("overlay.setup.ignore_cursor.err {}", e));
+    }
+
+    if let Ok(hwnd) = window.hwnd() {
+        let hwnd = HWND(hwnd.0 as _);
+        unsafe {
+            let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
+            // WS_EX_LAYERED enables per-pixel alpha (WebView2 handles it)
+            // WS_EX_TOOLWINDOW hides from taskbar/alt-tab
+            // WS_EX_TOPMOST keeps on top (backup; tauri alwaysOnTop also sets this)
+            let new_ex_style = ex_style
+                | WS_EX_LAYERED.0 as i32
+                | WS_EX_TOOLWINDOW.0 as i32
+                | WS_EX_TOPMOST.0 as i32;
+            SetWindowLongW(hwnd, GWL_EXSTYLE, new_ex_style);
+            // Do NOT call SetLayeredWindowAttributes — let WebView2 manage per-pixel alpha
+            // Calling it with LWA_ALPHA would disable the compositor transparency
+            info!("Overlay window Win32 styles applied (per-pixel alpha mode)");
+            append_runtime_trace("overlay.setup.styles.ok");
+        }
+    } else {
+        error!("Failed to get overlay window HWND");
+        append_runtime_trace("overlay.setup.hwnd.err");
+    }
+}
+
+pub fn show_overlay(window: &WebviewWindow, origin: Point, config: &AppConfig) {
+    append_runtime_trace(&format!("overlay.show.begin {},{}", origin.x, origin.y));
+    let x = origin.x - OVERLAY_HALF_SIZE;
+    let y = origin.y - OVERLAY_HALF_SIZE;
+
+    if let Err(e) = window.set_position(PhysicalPosition::new(x, y)) {
+        error!("Failed to set overlay position: {}", e);
+        append_runtime_trace(&format!("overlay.show.position.err {}", e));
+    }
+
+    let payload = OverlayPayload {
+        items: config.overlay.items,
+        selected: None,
+        action_items: build_action_items(config),
+        deadzone_px: config.trigger.deadzone_px,
+        radius_px: config.overlay.radius_px,
+        show_labels: config.overlay.show_labels,
+        animation_speed: config.overlay.animation_speed.clone(),
+        hover_effects: config.overlay.hover_effects,
+    };
+    if let Err(e) = window.show() {
+        error!("Failed to show overlay: {}", e);
+        append_runtime_trace(&format!("overlay.show.err {}", e));
+    } else {
+        append_runtime_trace("overlay.show.ok");
+    }
+
+    apply_overlay_payload(window, "overlay.show.payload", "show", payload);
+
+    if let Err(e) = window.set_ignore_cursor_events(false) {
+        error!("Failed to enable overlay hover events: {}", e);
+        append_runtime_trace(&format!("overlay.show.ignore_cursor.err {}", e));
+    }
+}
+
+pub fn emit_pointer_move(window: &WebviewWindow, origin: Point, x: i32, y: i32) {
+    let payload = OverlayPointerMovePayload {
+        x: x - (origin.x - OVERLAY_HALF_SIZE),
+        y: y - (origin.y - OVERLAY_HALF_SIZE),
+    };
+    if let Err(e) = window.emit("overlay-pointer-move", payload) {
+        error!("Failed to emit overlay-pointer-move: {}", e);
+    }
+}
+
+pub fn update_overlay_selection(
+    window: &WebviewWindow,
+    config: &AppConfig,
+    selected: Option<Direction>,
+) {
+    let payload = OverlayPayload {
+        items: config.overlay.items,
+        selected,
+        action_items: build_action_items(config),
+        deadzone_px: config.trigger.deadzone_px,
+        radius_px: config.overlay.radius_px,
+        show_labels: config.overlay.show_labels,
+        animation_speed: config.overlay.animation_speed.clone(),
+        hover_effects: config.overlay.hover_effects,
+    };
+    apply_overlay_payload(window, "overlay.selection.payload", "update", payload);
+}
+
+pub fn reload_overlay_config<R: tauri::Runtime>(window: &WebviewWindow<R>, config: &AppConfig) {
+    let payload = OverlayPayload {
+        items: config.overlay.items,
+        selected: None,
+        action_items: build_action_items(config),
+        deadzone_px: config.trigger.deadzone_px,
+        radius_px: config.overlay.radius_px,
+        show_labels: config.overlay.show_labels,
+        animation_speed: config.overlay.animation_speed.clone(),
+        hover_effects: config.overlay.hover_effects,
+    };
+    apply_overlay_payload(window, "overlay.reload.payload", "reload", payload);
+}
+
+pub fn hide_overlay(window: &WebviewWindow) {
+    append_runtime_trace("overlay.hide.begin");
+    if let Err(e) = window.set_ignore_cursor_events(true) {
+        append_runtime_trace(&format!("overlay.hide.ignore_cursor.err {}", e));
+    }
+    // Notify frontend so it can reset animation state (isVisible flag)
+    if let Err(e) = window.emit("overlay-hidden", ()) {
+        append_runtime_trace(&format!("overlay.hide.event.err {}", e));
+    }
+    if let Err(e) = window.hide() {
+        error!("Failed to hide overlay: {}", e);
+        append_runtime_trace(&format!("overlay.hide.err {}", e));
+    } else {
+        append_runtime_trace("overlay.hide.ok");
+    }
+    if let Err(e) = window.set_position(PhysicalPosition::new(-10_000, -10_000)) {
+        append_runtime_trace(&format!("overlay.hide.reposition.err {}", e));
+    } else {
+        append_runtime_trace("overlay.hide.reposition.ok");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::defaults::default_config;
+
+    #[test]
+    fn test_direction_to_key() {
+        assert_eq!(direction_to_key(Direction::Up), "up");
+        assert_eq!(direction_to_key(Direction::DownLeft), "down_left");
+    }
+
+    #[test]
+    fn test_direction_to_icon() {
+        let action = ActionConfig::OpenUrl {
+            label: "Test".to_string(),
+            value: "http".to_string(),
+        };
+        assert_eq!(direction_to_icon(&action), "language");
+
+        let action = ActionConfig::Hotkey {
+            label: "Test".to_string(),
+            value: "ctrl+c".to_string(),
+        };
+        assert_eq!(direction_to_icon(&action), "keyboard");
+    }
+
+    #[test]
+    fn test_build_action_items() {
+        let config = default_config();
+        let items = build_action_items(&config);
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[0].direction, "up");
+        assert_eq!(items[1].direction, "right");
+        assert_eq!(items[2].direction, "down");
+        assert_eq!(items[3].direction, "left");
+    }
+
+    #[test]
+    fn build_action_items_includes_diagonal_actions_for_eight_item_overlay() {
+        let mut config = default_config();
+        config.overlay.items = 8;
+        config.actions.insert(
+            Direction::UpLeft,
+            ActionConfig::OpenUrl {
+                label: "Docs".to_string(),
+                value: "https://example.com".to_string(),
+            },
+        );
+
+        let items = build_action_items(&config);
+
+        assert_eq!(items.len(), 5);
+        assert!(items.iter().any(|item| item.direction == "up_left"));
+    }
+
+    #[test]
+    fn build_action_items_maps_all_supported_action_types() {
+        let mut config = default_config();
+        config.overlay.items = 8;
+        config.actions.clear();
+        config.actions.insert(
+            Direction::Up,
+            ActionConfig::OpenUrl { label: "u".into(), value: "https://x".into() },
+        );
+        config.actions.insert(
+            Direction::Right,
+            ActionConfig::OpenApp { label: "a".into(), value: "wt.exe".into() },
+        );
+        config.actions.insert(
+            Direction::Down,
+            ActionConfig::OpenFolder { label: "f".into(), value: "C:/".into() },
+        );
+        config.actions.insert(
+            Direction::Left,
+            ActionConfig::Hotkey { label: "h".into(), value: "ctrl+c".into() },
+        );
+        config.actions.insert(
+            Direction::UpLeft,
+            ActionConfig::PasteText { label: "p".into(), value: "hello".into() },
+        );
+
+        let items = build_action_items(&config);
+        let mut types: Vec<&str> = items.iter().map(|i| i.action_type.as_str()).collect();
+        types.sort_unstable();
+        assert_eq!(
+            types,
+            vec!["hotkey", "open_app", "open_folder", "open_url", "paste_text"]
+        );
+    }
+}

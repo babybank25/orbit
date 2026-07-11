@@ -1,0 +1,219 @@
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Manager};
+use tracing::{error, info};
+
+use crate::app::append_runtime_trace;
+use crate::config::AppConfig;
+use crate::foreground::{get_foreground_executable_name, is_disabled_app};
+use crate::hook::{
+    clear_trigger_capture, reset_mouse_states, set_overlay_active, start_mouse_hook, HookEvent,
+};
+use crate::input::{MouseEventKind, TriggerCommand, TriggerState, TriggerStateMachine};
+use crate::overlay;
+
+fn current_config(app_handle: &AppHandle) -> Option<AppConfig> {
+    let state = app_handle.state::<std::sync::Mutex<AppConfig>>();
+    let result = match state.lock() {
+        Ok(config) => Some(config.clone()),
+        Err(_) => {
+            error!("Failed to lock app config state");
+            None
+        }
+    };
+    result
+}
+
+fn directions_of(
+    actions: &std::collections::HashMap<crate::config::Direction, crate::config::ActionConfig>,
+) -> Vec<crate::config::Direction> {
+    actions.keys().copied().collect()
+}
+
+fn latest_config_or_cached(app_handle: &AppHandle, cached: &AppConfig) -> AppConfig {
+    current_config(app_handle).unwrap_or_else(|| cached.clone())
+}
+
+fn recover_after_overlay_show_abort(state_machine: &mut TriggerStateMachine, trace_reason: &str) {
+    append_runtime_trace(trace_reason);
+    clear_trigger_capture();
+    reset_mouse_states();
+    set_overlay_active(false);
+    state_machine.reset_to_idle();
+}
+
+pub fn start(app_handle: AppHandle) {
+    let (tx, rx) = mpsc::channel();
+    start_mouse_hook(tx);
+    append_runtime_trace("trigger_loop.start");
+
+    let initial_config = match current_config(&app_handle) {
+        Some(config) => config,
+        None => return,
+    };
+
+    let mut state_machine = TriggerStateMachine::new(
+        initial_config.trigger.hold_ms,
+        initial_config.trigger.deadzone_px,
+        initial_config.overlay.items,
+    );
+
+    std::thread::spawn(move || {
+        info!("Trigger loop started");
+        let tick_rate = Duration::from_millis(16);
+        let mut last_tick = Instant::now();
+        // The action set currently in effect for an activation. Resolved from the
+        // foreground app at ShowOverlay (profile override or global fallback).
+        let mut active_actions = current_config(&app_handle)
+            .map(|c| c.actions)
+            .unwrap_or_default();
+
+        loop {
+            let timeout = tick_rate.saturating_sub(last_tick.elapsed());
+            let current_config = match current_config(&app_handle) {
+                Some(config) => config,
+                None => continue,
+            };
+            state_machine.update_config(
+                current_config.trigger.hold_ms,
+                current_config.trigger.deadzone_px,
+                current_config.overlay.items,
+                current_config.overlay.radius_px,
+                directions_of(&active_actions),
+            );
+
+            let cmd = match rx.recv_timeout(timeout) {
+                Ok(HookEvent::Mouse(event)) => {
+                    if event.kind == MouseEventKind::Move {
+                        if let TriggerState::OverlayVisible { origin, .. } = state_machine.state() {
+                            if let Some(window) = app_handle.get_webview_window("overlay") {
+                                overlay::emit_pointer_move(&window, *origin, event.x, event.y);
+                            }
+                        }
+                    }
+                    state_machine.handle_event(&event)
+                }
+                Ok(HookEvent::ActivationStart {
+                    origin,
+                    timestamp_ms,
+                }) => state_machine.start_activation(origin, timestamp_ms),
+                Ok(HookEvent::ActivationEnd) => state_machine.end_activation(),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let now_ms =
+                        match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+                            Ok(duration) => duration.as_millis() as u64,
+                            Err(e) => {
+                                error!("System clock error: {}", e);
+                                continue;
+                            }
+                        };
+                    state_machine.tick(now_ms)
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    error!("Hook channel disconnected");
+                    break;
+                }
+            };
+
+            last_tick = Instant::now();
+
+            match cmd {
+                TriggerCommand::None => {}
+                TriggerCommand::ShowOverlay { origin } => {
+                    let live_config = latest_config_or_cached(&app_handle, &current_config);
+                    append_runtime_trace(&format!(
+                        "trigger_loop.show_overlay {},{}",
+                        origin.x, origin.y
+                    ));
+                    let foreground_exe = get_foreground_executable_name();
+                    if let Some(ref exe_name) = foreground_exe {
+                        if is_disabled_app(exe_name, &live_config.disabled_apps) {
+                            info!("Suppressed overlay for disabled app: {}", exe_name);
+                            recover_after_overlay_show_abort(
+                                &mut state_machine,
+                                &format!("trigger_loop.suppressed {}", exe_name),
+                            );
+                            continue;
+                        }
+                    }
+
+                    // Resolve the action set for the current foreground app: a matching
+                    // profile overrides the global actions, otherwise global is used.
+                    active_actions = live_config.resolve_actions(foreground_exe.as_deref());
+                    let mut resolved_config = live_config.clone();
+                    resolved_config.actions = active_actions.clone();
+
+                    info!("Show overlay at {:?}", origin);
+                    set_overlay_active(true);
+                    if let Some(window) = app_handle.get_webview_window("overlay") {
+                        overlay::show_overlay(&window, origin, &resolved_config);
+                    } else {
+                        recover_after_overlay_show_abort(
+                            &mut state_machine,
+                            "trigger_loop.show_overlay.window_missing",
+                        );
+                    }
+                }
+                TriggerCommand::UpdateSelection { selected } => {
+                    let mut resolved_config = latest_config_or_cached(&app_handle, &current_config);
+                    resolved_config.actions = active_actions.clone();
+                    append_runtime_trace(&format!("trigger_loop.update_selection {:?}", selected));
+                    if let Some(window) = app_handle.get_webview_window("overlay") {
+                        overlay::update_overlay_selection(&window, &resolved_config, selected);
+                    }
+                }
+                TriggerCommand::Execute { direction } => {
+                    info!("Execute action for direction {:?}", direction);
+                    append_runtime_trace(&format!("trigger_loop.execute {:?}", direction));
+                    set_overlay_active(false);
+                    clear_trigger_capture();
+                    reset_mouse_states();
+                    if let Some(window) = app_handle.get_webview_window("overlay") {
+                        overlay::hide_overlay(&window);
+                    } else {
+                        append_runtime_trace("trigger_loop.execute.window_missing");
+                    }
+                    if let Some(action) = active_actions.get(&direction) {
+                        crate::runner::execute_action(action);
+                    } else {
+                        info!("No action configured for direction {:?}", direction);
+                    }
+                }
+                TriggerCommand::Cancel => {
+                    info!("Cancel trigger");
+                    append_runtime_trace("trigger_loop.cancel");
+                    set_overlay_active(false);
+                    clear_trigger_capture();
+                    reset_mouse_states();
+                    if let Some(window) = app_handle.get_webview_window("overlay") {
+                        overlay::hide_overlay(&window);
+                    } else {
+                        append_runtime_trace("trigger_loop.cancel.window_missing");
+                    }
+                }
+            }
+        }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Direction;
+    use crate::input::{Point, TriggerCommand};
+
+    #[test]
+    fn recover_after_overlay_show_abort_resets_overlay_visible_state() {
+        let mut sm = TriggerStateMachine::new(180, 24.0, 8);
+        sm.update_config(180, 24.0, 8, 96.0, vec![Direction::Up]);
+        let origin = Point { x: 100, y: 100 };
+
+        sm.start_activation(origin, 10);
+        assert_eq!(sm.tick(220), TriggerCommand::ShowOverlay { origin });
+        assert!(matches!(sm.state(), TriggerState::OverlayVisible { .. }));
+
+        recover_after_overlay_show_abort(&mut sm, "test.abort");
+
+        assert_eq!(*sm.state(), TriggerState::Idle);
+    }
+}

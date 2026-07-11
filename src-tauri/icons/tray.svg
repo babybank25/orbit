@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#1a0a3e"/>
+      <stop offset="100%" stop-color="#050816"/>
+    </radialGradient>
+    <filter id="glow">
+      <feGaussianBlur in="SourceGraphic" stdDeviation="1" result="blur"/>
+      <feComposite in="SourceGraphic" in2="blur" operator="over"/>
+    </filter>
+  </defs>
+  <!-- Background -->
+  <circle cx="16" cy="16" r="16" fill="url(#bg)"/>
+  <!-- Outer orbit ring -->
+  <ellipse cx="16" cy="16" rx="13" ry="5" fill="none" stroke="#c084fc" stroke-width="1.5"
+    transform="rotate(-30 16 16)" filter="url(#glow)" opacity="0.9"/>
+  <!-- Inner orbit ring -->
+  <ellipse cx="16" cy="16" rx="8.5" ry="3.2" fill="none" stroke="#67e8f9" stroke-width="1.2"
+    transform="rotate(60 16 16)" opacity="0.75"/>
+  <!-- Center planet -->
+  <circle cx="16" cy="16" r="4" fill="#a855f7" filter="url(#glow)"/>
+  <ellipse cx="14.8" cy="14.5" rx="1.5" ry="1" fill="white" opacity="0.3"/>
+  <!-- Orbital node -->
+  <circle cx="16" cy="3.3" r="1.4" fill="#e2d5ff" filter="url(#glow)"
+    transform="rotate(-30 16 16)"/>
+</svg>

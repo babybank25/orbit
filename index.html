@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Orbit Overlay</title>
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200&display=swap" rel="stylesheet"/>
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@500;600;700&display=swap" rel="stylesheet"/>
+  <script type="module" src="/src/main.ts" defer></script>
+  <style>
+    :root {
+      /* Set by main.ts applyOverlaySettings() from config */
+      --anim-speed: 120ms;
+      --hover-effects: 1; /* 1 = disc visible on hover, 0 = disabled */
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      user-select: none;
+      background: transparent !important;
+    }
+
+    body {
+      pointer-events: none;
+      font-family: "Geist", "Segoe UI", sans-serif;
+    }
+
+    #scene {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+      clip-path: circle(220px at 50% 50%);
+    }
+
+    #menu {
+      position: relative;
+      width: 440px;
+      height: 440px;
+      overflow: visible;
+      pointer-events: none;
+      will-change: transform, opacity;
+      /* Duration is overridden by JS with var(--anim-speed) when opened */
+      animation: menuIn var(--anim-speed, 120ms) cubic-bezier(0.2, 0.8, 0.2, 1) both;
+    }
+
+    @keyframes menuIn {
+      from {
+        transform: scale(0.92);
+        opacity: 0;
+      }
+      to {
+        transform: scale(1);
+        opacity: 1;
+      }
+    }
+
+    /* Closing state — applied by JS before hiding the window */
+    #menu.closing {
+      animation: menuOut 120ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+    }
+
+    @keyframes menuOut {
+      from {
+        transform: scale(1);
+        opacity: 1;
+      }
+      to {
+        transform: scale(0.96);
+        opacity: 0;
+      }
+    }
+
+    .menu-orb {
+      position: absolute;
+      inset: 48px;
+      border-radius: 50%;
+      overflow: hidden;
+      background:
+        radial-gradient(circle at 30% 28%, rgba(255,255,255,0.14), transparent 35%),
+        radial-gradient(circle at 50% 50%, rgba(103, 58, 183, 0.22), rgba(6, 10, 24, 0.92) 68%);
+      border: 1px solid rgba(255,255,255,0.14);
+      box-shadow:
+        0 0 0 1px rgba(255,255,255,0.04) inset,
+        0 24px 70px rgba(0, 0, 0, 0.42),
+        0 0 50px rgba(124, 58, 237, 0.16);
+      pointer-events: none;
+    }
+
+    .center-orb {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: 72px;
+      height: 72px;
+      transform: translate(-50%, -50%);
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background:
+        radial-gradient(circle at 40% 35%, rgba(255,255,255,0.14), transparent 58%),
+        rgba(255,255,255,0.08);
+      border: 1px solid rgba(255,255,255,0.16);
+      box-shadow: 0 0 0 8px rgba(0,0,0,0.06);
+      pointer-events: none;
+      z-index: 2;
+    }
+
+    .center-orb .msr {
+      font-size: 22px;
+      color: rgba(255,255,255,0.45);
+      font-variation-settings: "FILL" 0, "wght" 200;
+    }
+
+    /* ── Easing token ──────────────────────────────────────────────────── */
+    /* --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1) — smooth but snappy      */
+
+    .radial-item {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: 78px;
+      height: 78px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      border-radius: 50%;
+      color: rgba(215, 226, 255, 0.65);
+      pointer-events: none;
+      background: transparent;
+      transform: translate(calc(-50% + var(--tx, 0px)), calc(-50% + var(--ty, 0px))) scale(1);
+      transition:
+        transform var(--anim-speed, 120ms) cubic-bezier(0.2, 0.8, 0.2, 1),
+        color      var(--anim-speed, 120ms) cubic-bezier(0.2, 0.8, 0.2, 1),
+        filter     var(--anim-speed, 120ms) cubic-bezier(0.2, 0.8, 0.2, 1);
+      will-change: transform, filter;
+      z-index: 1;
+    }
+
+    /* ── Circular elevated disc ────────────────────────────────────────── */
+    /* Hidden at rest via opacity + scale; no inset/width/height animation  */
+    /* When --hover-effects is 0, hover disc opacity remains 0 (disabled)   */
+    .radial-item::before {
+      content: "";
+      position: absolute;
+      inset: -4px;
+      border-radius: 50%;
+      background:
+        radial-gradient(circle at 38% 28%, rgba(255,255,255,0.20), transparent 55%),
+        rgba(255,255,255,0.10);
+      border: 1px solid rgba(200,168,255,0.20);
+      box-shadow:
+        0 0 0 1px rgba(168,85,247,0.16) inset,
+        0 10px 28px rgba(3,6,18,0.36),
+        0 0 28px rgba(147,51,234,0.20);
+      /* Start hidden; hover disc respects --hover-effects */
+      opacity: 0;
+      transform: scale(0.82);
+      transition:
+        opacity    var(--anim-speed, 120ms) cubic-bezier(0.2, 0.8, 0.2, 1),
+        transform  var(--anim-speed, 120ms) cubic-bezier(0.2, 0.8, 0.2, 1),
+        box-shadow var(--anim-speed, 120ms) cubic-bezier(0.2, 0.8, 0.2, 1);
+      will-change: opacity, transform;
+      z-index: 0;
+    }
+
+    .radial-item .msr {
+      position: relative;
+      z-index: 1;
+      font-size: 22px;
+      font-variation-settings: "FILL" 0, "wght" 300, "GRAD" 0;
+      transition:
+        transform               var(--anim-speed, 120ms) cubic-bezier(0.2, 0.8, 0.2, 1),
+        color                   var(--anim-speed, 120ms) cubic-bezier(0.2, 0.8, 0.2, 1),
+        font-variation-settings var(--anim-speed, 120ms) cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+
+    .radial-item .item-label {
+      position: relative;
+      z-index: 1;
+      max-width: 68px;
+      font-size: 9.5px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-align: center;
+      text-transform: uppercase;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      opacity: 0.65;
+      transform: translateY(2px);
+      transition:
+        opacity    var(--anim-speed, 120ms) cubic-bezier(0.2, 0.8, 0.2, 1),
+        transform  var(--anim-speed, 120ms) cubic-bezier(0.2, 0.8, 0.2, 1),
+        color      var(--anim-speed, 120ms) cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+
+    /* ── Manual hover: driven by backend selection and sector hit-testing ─ */
+    .radial-item.is-hovered {
+      color: rgba(245, 236, 255, 1);
+      filter:
+        drop-shadow(0 6px 16px rgba(4,8,20,0.45))
+        drop-shadow(0 0 18px rgba(168,85,247,0.30));
+      transform: translate(calc(-50% + var(--tx, 0px)), calc(-50% + var(--ty, 0px))) scale(1.05);
+    }
+
+    /* Disc fades + scales up from 0.82 → 1 (GPU-only, no layout props) */
+    /* Capped to var(--hover-effects) so it stays 0 when effects disabled  */
+    .radial-item.is-hovered::before {
+      opacity: calc(var(--hover-effects, 1) * 1);
+      transform: scale(1);
+    }
+
+    .radial-item.is-hovered .msr {
+      transform: scale(1.05);
+      color: #f0e0ff;
+      font-variation-settings: "FILL" 1, "wght" 400, "GRAD" 0;
+    }
+
+    .radial-item.is-hovered .item-label {
+      opacity: 1;
+      transform: translateY(0);
+      color: #e8d5ff;
+    }
+
+    /* ── Selected state ──────────────────────────────────────────────────── */
+    .radial-item.selected {
+      color: #f0e8ff;
+      filter:
+        drop-shadow(0 0 14px rgba(168,85,247,0.70))
+        drop-shadow(0 0 28px rgba(124,58,237,0.34));
+      transform: translate(calc(-50% + var(--tx, 0px)), calc(-50% + var(--ty, 0px))) scale(1.18);
+      z-index: 3;
+    }
+
+    .radial-item.selected::before {
+      opacity: 1;
+      transform: scale(1);
+      background:
+        radial-gradient(circle at 40% 30%, rgba(255,255,255,0.18), transparent 60%),
+        rgba(124,58,237,0.44);
+      border-color: rgba(216,180,254,0.72);
+      box-shadow:
+        0 0 0 1px rgba(216,180,254,0.42),
+        inset 0 1px 0 rgba(255,255,255,0.12),
+        0 0 34px rgba(147,51,234,0.42);
+    }
+
+    .radial-item.selected .msr,
+    .radial-item.selected .item-label {
+      color: #f2e5ff;
+      opacity: 1;
+    }
+
+    .radial-item.selected .item-label {
+      transform: translateY(0);
+    }
+
+    /* ── Accessibility: respect user's motion preferences ────────────────── */
+    @media (prefers-reduced-motion: reduce) {
+      #menu {
+        animation: none !important;
+      }
+
+      .radial-item,
+      .radial-item::before,
+      .radial-item .msr,
+      .radial-item .item-label {
+        transition: none !important;
+        animation: none !important;
+      }
+
+      .radial-item.is-hovered::before {
+        opacity: 1;
+        transform: scale(1);
+      }
+
+      .radial-item.is-hovered .item-label {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+  </style>
+</head>
+<body>
+  <div id="scene">
+    <div id="menu">
+      <div class="menu-orb"></div>
+      <div class="center-orb">
+        <span class="msr material-symbols-rounded">orbit</span>
+      </div>
+      <!-- Items injected by main.ts -->
+    </div>
+  </div>
+</body>
+</html>

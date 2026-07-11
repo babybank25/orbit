@@ -1,0 +1,926 @@
+import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { validateActionValue } from "./actionValueValidation";
+import { validateShortcut } from "./shortcutValidation";
+import { humanizeShortcut, normalizeShortcut, shortcutFromKeyboardEvent } from "./shortcutUtils";
+
+interface TriggerConfig { trigger_type: string; hold_ms: number; deadzone_px: number; }
+interface OverlayConfig {
+  items: number;
+  radius_px: number;
+  show_labels: boolean;
+  theme: string;
+  animation_speed?: "off" | "fast" | "normal" | "slow";
+  hover_effects?: boolean;
+}
+type ActivationTriggerType = "mouse_combo" | "keyboard_shortcut" | "modifier_mouse";
+type ActivationMouseCombo = "left_right_click" | "middle_mouse" | "mouse_button_4" | "mouse_button_5" | "double_right_click";
+type ActivationModifierKey = "ctrl" | "alt" | "shift";
+type ActivationMouseButton = "left_click" | "right_click" | "middle_click" | "mouse_button_4" | "mouse_button_5";
+interface ActivationModifierMouse {
+  modifier: ActivationModifierKey;
+  mouse_button: ActivationMouseButton;
+}
+type ActionConfig =
+  | { type: "open_url"; label: string; value: string }
+  | { type: "open_app"; label: string; value: string }
+  | { type: "open_folder"; label: string; value: string }
+  | { type: "hotkey"; label: string; value: string }
+  | { type: "paste_text"; label: string; value: string };
+
+interface AppConfig {
+  schema_version: number;
+  trigger: TriggerConfig;
+  activation_trigger_type: ActivationTriggerType;
+  activation_shortcut: string;
+  activation_mouse_combo: ActivationMouseCombo;
+  activation_modifier_mouse: ActivationModifierMouse;
+  overlay: OverlayConfig;
+  actions: Record<string, ActionConfig>;
+  disabled_apps: string[];
+  profiles: AppProfile[];
+}
+
+interface AppProfile {
+  name: string;
+  match_apps: string[];
+  actions: Record<string, ActionConfig>;
+}
+
+interface RunningApp {
+  exe: string;
+  title: string;
+}
+
+interface SystemStatus {
+  hook_active: boolean;
+  hook_enabled: boolean;
+  action_count: number;
+  activation_summary: string;
+  overlay_items: number;
+  radius_px: number;
+  show_labels: boolean;
+}
+
+const DEFAULT_ACTIVATION: Pick<
+  AppConfig,
+  "activation_trigger_type" | "activation_shortcut" | "activation_mouse_combo" | "activation_modifier_mouse"
+> = {
+  activation_trigger_type: "mouse_combo",
+  activation_shortcut: "ctrl+space",
+  activation_mouse_combo: "left_right_click",
+  activation_modifier_mouse: {
+    modifier: "ctrl",
+    mouse_button: "right_click",
+  },
+};
+
+const GRID_LAYOUT = [
+  "up_left", "up", "up_right",
+  "left", null, "right",
+  "down_left", "down", "down_right",
+];
+
+const DIR_LABEL: Record<string, string> = {
+  up: "Up", up_right: "↗", right: "Right",
+  down_right: "↘", down: "Down", down_left: "↙",
+  left: "Left", up_left: "↖",
+};
+
+const TYPE_ICON: Record<string, string> = {
+  open_url: "language", open_app: "apps",
+  open_folder: "folder_open", hotkey: "keyboard",
+  paste_text: "content_paste",
+};
+
+const VALUE_HINT: Record<string, string> = {
+  open_url: "https://example.com",
+  open_app: "notepad.exe",
+  open_folder: "C:\\Users\\%USERNAME%\\Downloads",
+  hotkey: "ctrl+c",
+  paste_text: "your text here",
+};
+
+const MOUSE_COMBO_LABEL: Record<ActivationMouseCombo, string> = {
+  left_right_click: "Left Click + Right Click",
+  middle_mouse: "Middle Mouse",
+  mouse_button_4: "Mouse Button 4",
+  mouse_button_5: "Mouse Button 5",
+  double_right_click: "Double Right Click",
+};
+
+const MODIFIER_MOUSE_LABEL: Record<string, string> = {
+  "ctrl:right_click": "Ctrl + Right Click",
+  "alt:right_click": "Alt + Right Click",
+  "shift:right_click": "Shift + Right Click",
+  "ctrl:middle_click": "Ctrl + Middle Click",
+};
+
+let config: AppConfig | null = null;
+let editingDir: string | null = null;
+let isRecordingShortcut = false;
+// Which action set the Actions grid is editing: null = Default (global), else profile index.
+let activeProfileIndex: number | null = null;
+let editingProfileIndex: number | null = null;
+// Running-apps picker state.
+let pickerApps: RunningApp[] = [];
+let pickerSelected = new Set<string>();
+let pickerTargetInputId = "profile-apps";
+
+/// The action set currently being edited (global actions or the selected profile's).
+function currentActions(): Record<string, ActionConfig> {
+  if (!config) return {};
+  if (activeProfileIndex === null) return config.actions;
+  const p = config.profiles[activeProfileIndex];
+  return p ? p.actions : config.actions;
+}
+
+function showToast(msg: string, isError = false) {
+  const toast = document.getElementById("toast")!;
+  const icon = document.getElementById("toast-icon")!;
+  const msgEl = document.getElementById("toast-msg")!;
+  icon.textContent = isError ? "error_outline" : "check_circle";
+  icon.className = `material-symbols-outlined text-base thin ${isError ? "text-error" : "text-primary"}`;
+  msgEl.textContent = msg;
+  toast.classList.remove("hidden");
+  setTimeout(() => toast.classList.add("hidden"), 2500);
+}
+
+function setActivationError(message: string) {
+  const el = document.getElementById("activation-error")!;
+  el.textContent = message;
+  el.classList.toggle("hidden", !message);
+}
+
+function formatActivationSummary(source: Pick<AppConfig, "activation_trigger_type" | "activation_shortcut" | "activation_mouse_combo" | "activation_modifier_mouse">): string {
+  switch (source.activation_trigger_type) {
+    case "mouse_combo":
+      return MOUSE_COMBO_LABEL[source.activation_mouse_combo];
+    case "keyboard_shortcut":
+      return humanizeShortcut(source.activation_shortcut);
+    case "modifier_mouse":
+      return MODIFIER_MOUSE_LABEL[`${source.activation_modifier_mouse.modifier}:${source.activation_modifier_mouse.mouse_button}`] ?? "Modifier + Mouse";
+  }
+}
+
+function renderGrid() {
+  const grid = document.getElementById("radial-grid")!;
+  grid.innerHTML = "";
+
+  GRID_LAYOUT.forEach((dir) => {
+    const cell = document.createElement("div");
+
+    if (!dir) {
+      cell.className = "aspect-square rounded-full border-2 border-white/10 flex items-center justify-center bg-surface-container";
+      cell.innerHTML = `<span class="material-symbols-outlined text-2xl text-primary/40" style="font-variation-settings:'FILL' 0,'wght' 200">orbit</span>`;
+      grid.appendChild(cell);
+      return;
+    }
+
+    const action = currentActions()[dir];
+    const isConfigured = !!action;
+    cell.className = `direction-card aspect-square rounded-xl border flex flex-col items-center justify-center gap-1.5 cursor-pointer p-2 text-center ${
+      isConfigured
+        ? "border-primary/40 bg-primary/5 configured"
+        : "border-white/10 bg-surface-container hover:border-white/20"
+    }`;
+    cell.dataset.dir = dir;
+
+    if (isConfigured && action) {
+      const icon = TYPE_ICON[action.type] ?? "help_outline";
+      cell.innerHTML = `
+        <span class="material-symbols-outlined text-xl text-primary" style="font-variation-settings:'FILL' 0,'wght' 200">${icon}</span>
+        <p class="text-2xs font-semibold text-primary truncate w-full px-1">${action.label}</p>
+        <p class="text-2xs text-on-surface-variant">${DIR_LABEL[dir] ?? dir}</p>
+      `;
+    } else {
+      cell.innerHTML = `
+        <span class="material-symbols-outlined text-xl text-on-surface-variant/30" style="font-variation-settings:'FILL' 0,'wght' 200">add_circle</span>
+        <p class="text-2xs text-on-surface-variant/50">${DIR_LABEL[dir] ?? dir}</p>
+      `;
+    }
+
+    cell.addEventListener("click", () => openModal(dir));
+    grid.appendChild(cell);
+  });
+}
+
+function renderTriggerFields() {
+  if (!config) return;
+  (document.getElementById("hold-ms") as HTMLInputElement).value = String(config.trigger.hold_ms);
+  (document.getElementById("deadzone-px") as HTMLInputElement).value = String(config.trigger.deadzone_px);
+}
+
+function renderActivationSettings() {
+  if (!config) return;
+  (document.getElementById("activation-trigger-type") as HTMLSelectElement).value = config.activation_trigger_type;
+  (document.getElementById("activation-mouse-combo") as HTMLSelectElement).value = config.activation_mouse_combo;
+  (document.getElementById("activation-shortcut") as HTMLInputElement).value = humanizeShortcut(config.activation_shortcut);
+  (document.getElementById("activation-shortcut-raw") as HTMLInputElement).value = normalizeShortcut(config.activation_shortcut);
+  (document.getElementById("activation-modifier-mouse") as HTMLSelectElement).value = `${config.activation_modifier_mouse.modifier}:${config.activation_modifier_mouse.mouse_button}`;
+  (document.getElementById("current-activation-display") as HTMLElement).textContent = formatActivationSummary(config);
+  const dashboardTrigger = document.getElementById("dashboard-trigger-summary");
+  if (dashboardTrigger) {
+    dashboardTrigger.textContent = formatActivationSummary(config);
+  }
+  syncActivationSectionVisibility();
+  setActivationError("");
+  setRecordingState(false);
+}
+
+function renderSettingsPage() {
+  if (!config) return;
+  (document.getElementById("overlay-items") as HTMLSelectElement).value = String(config.overlay.items);
+  (document.getElementById("radius-px") as HTMLInputElement).value = String(config.overlay.radius_px);
+  (document.getElementById("show-labels") as HTMLInputElement).checked = config.overlay.show_labels;
+  (document.getElementById("animation-speed") as HTMLSelectElement).value = config.overlay.animation_speed ?? "fast";
+  (document.getElementById("hover-effects") as HTMLInputElement).checked = config.overlay.hover_effects ?? true;
+  renderActivationSettings();
+}
+
+async function reloadConfigFromBackend(): Promise<void> {
+  config = await invoke<AppConfig>("get_config");
+  renderGrid();
+  renderActionsProfileSelect();
+  renderTriggerFields();
+  renderActivationSettings();
+  renderSettingsPage();
+  renderProfiles();
+  renderDisabledApps();
+  void renderDashboard();
+}
+
+function renderDisabledApps() {
+  const list = document.getElementById("disabled-apps-list")!;
+  list.innerHTML = "";
+  if (!config?.disabled_apps.length) {
+    list.innerHTML = `<div class="flex flex-col items-center justify-center py-10 text-center">
+      <span class="material-symbols-outlined text-4xl text-on-surface-variant/30 mb-2" style="font-variation-settings:'FILL' 0,'wght' 200">verified_user</span>
+      <p class="text-sm text-on-surface-variant">No disabled apps</p>
+    </div>`;
+    return;
+  }
+  config.disabled_apps.forEach((app, i) => {
+    const row = document.createElement("div");
+    row.className = "list-row grid grid-cols-12 gap-3 px-5 py-3 items-center group";
+    row.innerHTML = `
+      <div class="col-span-7 flex items-center gap-2">
+        <span class="material-symbols-outlined text-lg text-error/70" style="font-variation-settings:'FILL' 0,'wght' 200">block</span>
+        <span class="text-sm font-mono text-on-surface">${app}</span>
+      </div>
+      <div class="col-span-3">
+        <span class="text-xs text-on-surface-variant/60">Disabled</span>
+      </div>
+      <div class="col-span-2 flex justify-end">
+        <button data-index="${i}" class="btn-remove-app text-xs text-on-surface-variant hover:text-error opacity-0 group-hover:opacity-100 transition-all border border-transparent hover:border-error/30 px-2 py-1 rounded">Remove</button>
+      </div>
+    `;
+    list.appendChild(row);
+  });
+
+  list.querySelectorAll(".btn-remove-app").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      const idx = parseInt((e.currentTarget as HTMLElement).dataset.index!, 10);
+      if (!config) return;
+      config.disabled_apps.splice(idx, 1);
+      const saved = await saveConfig();
+      if (saved) renderDisabledApps();
+    });
+  });
+}
+
+function openModal(dir: string) {
+  editingDir = dir;
+  const action = currentActions()[dir];
+  const modal = document.getElementById("modal")!;
+  (document.getElementById("modal-direction") as HTMLInputElement).value = dir;
+  (document.getElementById("modal-title") as HTMLElement).textContent = `Edit — ${DIR_LABEL[dir] ?? dir}`;
+
+  const typeEl = document.getElementById("modal-type") as HTMLSelectElement;
+  const labelEl = document.getElementById("modal-label") as HTMLInputElement;
+  const valueEl = document.getElementById("modal-value") as HTMLInputElement;
+
+  if (action) {
+    typeEl.value = action.type;
+    labelEl.value = action.label;
+    valueEl.value = action.value;
+  } else {
+    typeEl.value = "open_url";
+    labelEl.value = "";
+    valueEl.value = "";
+  }
+
+  updateValueHint();
+  modal.classList.remove("hidden");
+  labelEl.focus();
+}
+
+function updateValueHint() {
+  const type = (document.getElementById("modal-type") as HTMLSelectElement).value;
+  const hint = VALUE_HINT[type] ?? "";
+  (document.getElementById("modal-value") as HTMLInputElement).placeholder = hint;
+  const labels: Record<string, string> = {
+    open_url: "URL", open_app: "Executable path",
+    open_folder: "Folder path", hotkey: "Key combination (e.g. ctrl+c)",
+    paste_text: "Text to paste",
+  };
+  document.getElementById("modal-value-label")!.textContent = labels[type] ?? "Value";
+}
+
+function closeModal() {
+  document.getElementById("modal")!.classList.add("hidden");
+  editingDir = null;
+}
+
+async function saveConfig(): Promise<boolean> {
+  if (!config) return false;
+  try {
+    await invoke("save_config", { newConfig: config });
+    showToast("Config saved");
+    renderActivationSettings();
+    return true;
+  } catch (e) {
+    showToast(String(e), true);
+    await reloadConfigFromBackend();
+    return false;
+  }
+}
+
+function syncActivationSectionVisibility() {
+  const triggerType = (document.getElementById("activation-trigger-type") as HTMLSelectElement).value as ActivationTriggerType;
+  document.getElementById("activation-mouse-combo-group")!.classList.toggle("hidden", triggerType !== "mouse_combo");
+  document.getElementById("activation-shortcut-group")!.classList.toggle("hidden", triggerType !== "keyboard_shortcut");
+  document.getElementById("activation-modifier-mouse-group")!.classList.toggle("hidden", triggerType !== "modifier_mouse");
+}
+
+function setRecordingState(recording: boolean) {
+  isRecordingShortcut = recording;
+  const status = document.getElementById("shortcut-recording-status")!;
+  const button = document.getElementById("btn-record-shortcut")!;
+  button.textContent = recording ? "Listening..." : "Record Shortcut";
+  status.textContent = recording ? "Press a key combination..." : "Capture a global shortcut with at least one modifier.";
+  status.classList.toggle("text-primary", recording);
+}
+
+function applyActivationFormToConfig(): boolean {
+  if (!config) return false;
+  const triggerType = (document.getElementById("activation-trigger-type") as HTMLSelectElement).value as ActivationTriggerType;
+  const shortcutRaw = (document.getElementById("activation-shortcut-raw") as HTMLInputElement).value;
+  const normalizedShortcut = normalizeShortcut(shortcutRaw);
+  const modifierMouse = (document.getElementById("activation-modifier-mouse") as HTMLSelectElement).value;
+
+  const shortcutError = validateShortcut(normalizedShortcut, normalizeShortcut);
+  if (triggerType === "keyboard_shortcut" && shortcutError) {
+    setActivationError(shortcutError);
+    return false;
+  }
+
+  const [modifier, mouse_button] = modifierMouse.split(":") as [ActivationModifierKey, ActivationMouseButton];
+  config.activation_trigger_type = triggerType;
+  config.activation_mouse_combo = (document.getElementById("activation-mouse-combo") as HTMLSelectElement).value as ActivationMouseCombo;
+  config.activation_shortcut = normalizedShortcut || DEFAULT_ACTIVATION.activation_shortcut;
+  config.activation_modifier_mouse = { modifier, mouse_button };
+  setActivationError("");
+  return true;
+}
+
+function resetActivationToDefault() {
+  if (!config) return;
+  config.activation_trigger_type = DEFAULT_ACTIVATION.activation_trigger_type;
+  config.activation_shortcut = DEFAULT_ACTIVATION.activation_shortcut;
+  config.activation_mouse_combo = DEFAULT_ACTIVATION.activation_mouse_combo;
+  config.activation_modifier_mouse = { ...DEFAULT_ACTIVATION.activation_modifier_mouse };
+  renderActivationSettings();
+  showToast("Activation trigger reset to default");
+}
+
+function renderActionsProfileSelect() {
+  const sel = document.getElementById("actions-profile") as HTMLSelectElement | null;
+  if (!sel || !config) return;
+  sel.innerHTML = "";
+  const def = document.createElement("option");
+  def.value = "default";
+  def.textContent = "Default (all apps)";
+  sel.appendChild(def);
+  config.profiles.forEach((p, i) => {
+    const opt = document.createElement("option");
+    opt.value = String(i);
+    opt.textContent = p.name || `Profile ${i + 1}`;
+    sel.appendChild(opt);
+  });
+  if (activeProfileIndex !== null && activeProfileIndex >= config.profiles.length) {
+    activeProfileIndex = null;
+  }
+  sel.value = activeProfileIndex === null ? "default" : String(activeProfileIndex);
+}
+
+function renderProfiles() {
+  const list = document.getElementById("profiles-list");
+  if (!list || !config) return;
+  list.innerHTML = "";
+  if (!config.profiles.length) {
+    list.innerHTML = `<div class="flex flex-col items-center justify-center py-8 text-center">
+      <span class="material-symbols-outlined text-3xl text-on-surface-variant/30 mb-2" style="font-variation-settings:'FILL' 0,'wght' 200">apps</span>
+      <p class="text-sm text-on-surface-variant">No app profiles yet</p>
+      <p class="text-2xs text-on-surface-variant/60 mt-1">Add a profile to override actions for specific apps</p>
+    </div>`;
+    return;
+  }
+  config.profiles.forEach((p, i) => {
+    const actionCount = Object.keys(p.actions || {}).length;
+    const apps = (p.match_apps || []).join(", ") || "no apps";
+    const row = document.createElement("div");
+    row.className = "list-row flex items-center justify-between px-5 py-3 group border-b border-white/5";
+    row.innerHTML = `
+      <div class="min-w-0 pr-3">
+        <div class="flex items-center gap-2">
+          <span class="material-symbols-outlined text-lg text-primary" style="font-variation-settings:'FILL' 0,'wght' 200">apps</span>
+          <span class="text-sm font-semibold text-on-surface truncate">${p.name || "Untitled"}</span>
+        </div>
+        <p class="text-2xs text-on-surface-variant mt-0.5 font-mono truncate">${apps} · ${actionCount} actions</p>
+      </div>
+      <div class="flex items-center gap-1 shrink-0">
+        <button data-edit="${i}" class="btn-edit-profile text-xs text-on-surface-variant hover:text-primary border border-transparent hover:border-primary/30 px-2 py-1 rounded">Edit</button>
+        <button data-remove="${i}" class="btn-remove-profile text-xs text-on-surface-variant hover:text-error border border-transparent hover:border-error/30 px-2 py-1 rounded opacity-0 group-hover:opacity-100 transition-all">Remove</button>
+      </div>`;
+    list.appendChild(row);
+  });
+
+  list.querySelectorAll(".btn-edit-profile").forEach((btn) => {
+    btn.addEventListener("click", (e) =>
+      openProfileModal(parseInt((e.currentTarget as HTMLElement).dataset.edit!, 10)));
+  });
+  list.querySelectorAll(".btn-remove-profile").forEach((btn) => {
+    btn.addEventListener("click", (e) =>
+      void removeProfile(parseInt((e.currentTarget as HTMLElement).dataset.remove!, 10)));
+  });
+}
+
+function adjustActiveProfileAfterRemoval(removed: number) {
+  if (activeProfileIndex === removed) activeProfileIndex = null;
+  else if (activeProfileIndex !== null && activeProfileIndex > removed) activeProfileIndex -= 1;
+}
+
+async function removeProfile(index: number) {
+  if (!config) return;
+  config.profiles.splice(index, 1);
+  adjustActiveProfileAfterRemoval(index);
+  const saved = await saveConfig();
+  if (saved) {
+    renderProfiles();
+    renderActionsProfileSelect();
+    renderGrid();
+  }
+}
+
+function openProfileModal(index: number | null) {
+  editingProfileIndex = index;
+  const nameEl = document.getElementById("profile-name") as HTMLInputElement;
+  const appsEl = document.getElementById("profile-apps") as HTMLInputElement;
+  const title = document.getElementById("profile-modal-title")!;
+  const delBtn = document.getElementById("profile-delete")!;
+  if (index !== null && config) {
+    const p = config.profiles[index];
+    title.textContent = "Edit Profile";
+    nameEl.value = p.name;
+    appsEl.value = (p.match_apps || []).join(", ");
+    delBtn.classList.remove("hidden");
+  } else {
+    title.textContent = "New Profile";
+    nameEl.value = "";
+    appsEl.value = "";
+    delBtn.classList.add("hidden");
+  }
+  document.getElementById("profile-modal")!.classList.remove("hidden");
+  nameEl.focus();
+}
+
+function closeProfileModal() {
+  document.getElementById("profile-modal")!.classList.add("hidden");
+  editingProfileIndex = null;
+}
+
+async function saveProfile() {
+  if (!config) return;
+  const name = (document.getElementById("profile-name") as HTMLInputElement).value.trim();
+  const appsRaw = (document.getElementById("profile-apps") as HTMLInputElement).value;
+  if (!name) {
+    showToast("Profile name is required", true);
+    return;
+  }
+  const match_apps = appsRaw
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+
+  if (editingProfileIndex !== null) {
+    const p = config.profiles[editingProfileIndex];
+    p.name = name;
+    p.match_apps = match_apps;
+  } else {
+    config.profiles.push({ name, match_apps, actions: {} });
+  }
+  const saved = await saveConfig();
+  if (saved) {
+    closeProfileModal();
+    renderProfiles();
+    renderActionsProfileSelect();
+  }
+}
+
+function parseExeList(raw: string): string[] {
+  return raw
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+function updatePickerCount() {
+  const el = document.getElementById("app-picker-count");
+  if (el) el.textContent = pickerSelected.size ? `${pickerSelected.size} selected` : "";
+}
+
+function renderPickerList() {
+  const list = document.getElementById("app-picker-list");
+  if (!list) return;
+  const q = (document.getElementById("app-picker-search") as HTMLInputElement).value.trim().toLowerCase();
+  const filtered = pickerApps.filter(
+    (a) => !q || a.exe.includes(q) || a.title.toLowerCase().includes(q),
+  );
+  list.innerHTML = "";
+  if (!filtered.length) {
+    list.innerHTML = `<p class="text-sm text-on-surface-variant text-center py-8">No matching apps</p>`;
+    updatePickerCount();
+    return;
+  }
+  filtered.forEach((a) => {
+    const selected = pickerSelected.has(a.exe);
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = `w-full flex items-center gap-3 px-3 py-2 rounded text-left transition-colors ${
+      selected ? "bg-primary/10 border border-primary/40" : "border border-transparent hover:bg-white/5"
+    }`;
+    row.innerHTML = `
+      <span class="material-symbols-outlined text-lg ${selected ? "text-primary" : "text-on-surface-variant/40"}" style="font-variation-settings:'FILL' 0,'wght' 200">${selected ? "check_circle" : "radio_button_unchecked"}</span>
+      <span class="min-w-0 flex-1">
+        <span class="block text-sm text-on-surface truncate">${a.title || a.exe}</span>
+        <span class="block text-2xs text-on-surface-variant font-mono truncate">${a.exe}</span>
+      </span>`;
+    row.addEventListener("click", () => {
+      if (pickerSelected.has(a.exe)) pickerSelected.delete(a.exe);
+      else pickerSelected.add(a.exe);
+      renderPickerList();
+    });
+    list.appendChild(row);
+  });
+  updatePickerCount();
+}
+
+async function openAppPicker(targetInputId: string) {
+  pickerTargetInputId = targetInputId;
+  const input = document.getElementById(targetInputId) as HTMLInputElement | null;
+  pickerSelected = new Set(input ? parseExeList(input.value) : []);
+  (document.getElementById("app-picker-search") as HTMLInputElement).value = "";
+  document.getElementById("app-picker-modal")!.classList.remove("hidden");
+  const list = document.getElementById("app-picker-list")!;
+  list.innerHTML = `<p class="text-sm text-on-surface-variant text-center py-8">Loading running apps…</p>`;
+  try {
+    pickerApps = await invoke<RunningApp[]>("list_running_apps");
+  } catch (e) {
+    pickerApps = [];
+    showToast("Could not list running apps: " + String(e), true);
+  }
+  renderPickerList();
+}
+
+function closeAppPicker() {
+  document.getElementById("app-picker-modal")!.classList.add("hidden");
+}
+
+function applyAppPicker() {
+  const input = document.getElementById(pickerTargetInputId) as HTMLInputElement | null;
+  if (!input) return closeAppPicker();
+  // Preserve manually-typed entries for apps that are not currently running
+  // (and thus not shown in the picker); replace the listed ones with the selection.
+  const listedExes = new Set(pickerApps.map((a) => a.exe));
+  const preserved = parseExeList(input.value).filter((e) => !listedExes.has(e));
+  const result = Array.from(new Set([...preserved, ...pickerSelected]));
+  input.value = result.join(", ");
+  closeAppPicker();
+}
+
+function navigateTo(page: string) {
+  document.querySelectorAll("[id^='page-']").forEach((el) => el.classList.add("hidden"));
+  document.getElementById(`page-${page}`)?.classList.remove("hidden");
+  document.querySelectorAll("[data-page]").forEach((el) => {
+    el.classList.toggle("active", (el as HTMLElement).dataset.page === page);
+    el.classList.toggle("text-primary", (el as HTMLElement).dataset.page === page);
+    el.classList.toggle("text-on-surface-variant", (el as HTMLElement).dataset.page !== page);
+  });
+  if (page === "profiles") {
+    renderProfiles();
+    renderDisabledApps();
+  }
+  if (page === "settings") renderSettingsPage();
+  if (page === "dashboard") void renderDashboard();
+}
+
+// ── Dashboard real data ──────────────────────────────────────────────────────
+async function renderDashboard() {
+  try {
+    const status = await invoke<SystemStatus>("get_system_status");
+
+    // Hook status dot
+    const dot = document.getElementById("hook-status-dot");
+    const dotText = document.getElementById("hook-status-text");
+    if (dot && dotText) {
+      if (status.hook_active && status.hook_enabled) {
+        dot.className = "w-2 h-2 rounded-full bg-green-400 shadow-[0_0_6px_rgba(74,222,128,0.6)]";
+        dotText.textContent = "Hook active";
+      } else if (status.hook_active && !status.hook_enabled) {
+        dot.className = "w-2 h-2 rounded-full bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.6)]";
+        dotText.textContent = "Paused";
+      } else {
+        dot.className = "w-2 h-2 rounded-full bg-red-400 shadow-[0_0_6px_rgba(248,113,113,0.6)]";
+        dotText.textContent = "Hook inactive";
+      }
+    }
+
+    // Dashboard stats
+    const triggerEl = document.getElementById("dashboard-trigger-summary");
+    if (triggerEl) triggerEl.textContent = status.activation_summary;
+
+    const actionCountEl = document.getElementById("dashboard-action-count");
+    if (actionCountEl) actionCountEl.textContent = String(status.action_count);
+
+    const itemsEl = document.getElementById("dashboard-overlay-items");
+    if (itemsEl) itemsEl.textContent = `${status.overlay_items} directions`;
+
+    const radiusEl = document.getElementById("dashboard-radius-px");
+    if (radiusEl) radiusEl.textContent = `${status.radius_px}px`;
+
+    const labelsEl = document.getElementById("dashboard-show-labels");
+    if (labelsEl) labelsEl.textContent = status.show_labels ? "Visible" : "Hidden";
+
+  } catch (e) {
+    // Silently fail — backend might not be ready yet
+  }
+}
+
+// ── Add-app modal (replaces window.prompt) ───────────────────────────────────
+function showAddAppModal() {
+  const modal = document.getElementById("add-app-modal")!;
+  const input = document.getElementById("add-app-input") as HTMLInputElement;
+  input.value = "";
+  modal.classList.remove("hidden");
+  input.focus();
+}
+
+function hideAddAppModal() {
+  document.getElementById("add-app-modal")!.classList.add("hidden");
+}
+
+async function commitAddApp() {
+  const input = document.getElementById("add-app-input") as HTMLInputElement;
+  const exe = input.value.trim().toLowerCase();
+  hideAddAppModal();
+  if (!exe || !config) return;
+  if (!exe.endsWith(".exe")) {
+    showToast("Executable name must end with .exe", true);
+    return;
+  }
+  if (config.disabled_apps.includes(exe)) {
+    showToast(`${exe} is already in the list`, true);
+    return;
+  }
+  config.disabled_apps.push(exe);
+  const saved = await saveConfig();
+  if (saved) renderDisabledApps();
+}
+
+// ── URL / value validator for action modal ──────────────────────────────────
+async function init() {
+  try {
+    config = await invoke<AppConfig>("get_config");
+    renderGrid();
+    renderActionsProfileSelect();
+    renderTriggerFields();
+    renderSettingsPage();
+    void renderDashboard(); // Load real dashboard data on startup
+  } catch (e) {
+    showToast("Failed to load config: " + String(e), true);
+  }
+
+  const win = getCurrentWindow();
+  document.getElementById("btn-minimize")?.addEventListener("click", () => win.minimize());
+  document.getElementById("btn-close")?.addEventListener("click", () => win.hide());
+
+  document.querySelectorAll("[data-page]").forEach((el) => {
+    el.addEventListener("click", () => navigateTo((el as HTMLElement).dataset.page!));
+  });
+
+  document.getElementById("btn-save")?.addEventListener("click", async () => {
+    if (!config) return;
+    const holdMs = parseInt((document.getElementById("hold-ms") as HTMLInputElement).value, 10);
+    const deadzonePx = parseFloat((document.getElementById("deadzone-px") as HTMLInputElement).value);
+    if (isNaN(holdMs) || holdMs < 50 || holdMs > 2000) {
+      showToast("Hold duration must be between 50 and 2000 ms", true);
+      return;
+    }
+    if (isNaN(deadzonePx) || deadzonePx < 0 || deadzonePx > 200) {
+      showToast("Deadzone must be between 0 and 200 px", true);
+      return;
+    }
+    config.trigger.hold_ms = holdMs;
+    config.trigger.deadzone_px = deadzonePx;
+    await saveConfig();
+  });
+
+  document.getElementById("activation-trigger-type")?.addEventListener("change", () => {
+    syncActivationSectionVisibility();
+    setActivationError("");
+  });
+
+  document.getElementById("activation-shortcut")?.addEventListener("focus", () => {
+    (document.getElementById("activation-shortcut") as HTMLInputElement).blur();
+  });
+
+  document.getElementById("btn-record-shortcut")?.addEventListener("click", () => {
+    setActivationError("");
+    setRecordingState(true);
+  });
+
+  document.getElementById("btn-reset-activation")?.addEventListener("click", resetActivationToDefault);
+
+  document.getElementById("btn-save-settings")?.addEventListener("click", async () => {
+    if (!config) return;
+    const radiusPx = parseFloat((document.getElementById("radius-px") as HTMLInputElement).value);
+    if (isNaN(radiusPx) || radiusPx < 40 || radiusPx > 300) {
+      showToast("Radius must be between 40 and 300 px", true);
+      return;
+    }
+    config.overlay.items = parseInt((document.getElementById("overlay-items") as HTMLSelectElement).value, 10) as 4 | 8;
+    config.overlay.radius_px = radiusPx;
+    config.overlay.show_labels = (document.getElementById("show-labels") as HTMLInputElement).checked;
+    config.overlay.animation_speed = (document.getElementById("animation-speed") as HTMLSelectElement).value as "off" | "fast" | "normal" | "slow";
+    config.overlay.hover_effects = (document.getElementById("hover-effects") as HTMLInputElement).checked;
+    if (!applyActivationFormToConfig()) return;
+    const saved = await saveConfig();
+    if (saved) {
+      void renderDashboard(); // Refresh dashboard after settings change
+    }
+  });
+
+  document.getElementById("btn-open-config")?.addEventListener("click", () => {
+    invoke("open_config_path").catch((e) => showToast(String(e), true));
+  });
+
+  // Export the current config as a downloadable JSON file (webview download).
+  document.getElementById("btn-export-config")?.addEventListener("click", () => {
+    if (!config) return;
+    try {
+      const json = JSON.stringify(config, null, 2);
+      const blob = new Blob([json], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "orbit-config.json";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast("Config exported");
+    } catch (e) {
+      showToast("Export failed: " + String(e), true);
+    }
+  });
+
+  // Import a config JSON file. The backend validates it via save_config; on
+  // failure saveConfig() reloads the previous config and surfaces the error.
+  const importInput = document.getElementById("import-file-input") as HTMLInputElement | null;
+  document.getElementById("btn-import-config")?.addEventListener("click", () => importInput?.click());
+  importInput?.addEventListener("change", async () => {
+    const file = importInput.files?.[0];
+    importInput.value = ""; // allow re-selecting the same file later
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text()) as AppConfig;
+      config = parsed;
+      const saved = await saveConfig();
+      if (saved) {
+        renderGrid();
+        renderTriggerFields();
+        renderSettingsPage();
+        renderDisabledApps();
+        void renderDashboard();
+        showToast("Config imported");
+      }
+    } catch (e) {
+      showToast("Invalid config file: " + String(e), true);
+      await reloadConfigFromBackend();
+    }
+  });
+
+  document.getElementById("modal-type")?.addEventListener("change", updateValueHint);
+  document.getElementById("modal-cancel")?.addEventListener("click", closeModal);
+  document.getElementById("modal")?.addEventListener("click", (e) => {
+    if (e.target === document.getElementById("modal")) closeModal();
+  });
+
+  document.getElementById("modal-clear")?.addEventListener("click", async () => {
+    if (!config || !editingDir) return;
+    const dir = editingDir;
+    delete currentActions()[dir];
+    const saved = await saveConfig();
+    if (saved) {
+      closeModal();
+    }
+    renderGrid();
+  });
+
+  document.getElementById("modal-save")?.addEventListener("click", async () => {
+    if (!config || !editingDir) return;
+    const dir = editingDir;
+    const type = (document.getElementById("modal-type") as HTMLSelectElement).value;
+    const label = (document.getElementById("modal-label") as HTMLInputElement).value.trim();
+    const value = (document.getElementById("modal-value") as HTMLInputElement).value.trim();
+    if (!label) {
+      showToast("Label is required", true);
+      return;
+    }
+    const valueError = validateActionValue(type, value);
+    if (valueError) {
+      showToast(valueError, true);
+      return;
+    }
+    currentActions()[dir] = { type, label, value } as ActionConfig;
+    const saved = await saveConfig();
+    if (saved) {
+      closeModal();
+    }
+    renderGrid();
+  });
+
+  // Add-app: use inline modal instead of window.prompt()
+  document.getElementById("btn-add-app")?.addEventListener("click", showAddAppModal);
+  document.getElementById("add-app-cancel")?.addEventListener("click", hideAddAppModal);
+  document.getElementById("add-app-confirm")?.addEventListener("click", () => void commitAddApp());
+  document.getElementById("add-app-modal")?.addEventListener("click", (e) => {
+    if (e.target === document.getElementById("add-app-modal")) hideAddAppModal();
+  });
+  document.getElementById("add-app-input")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") void commitAddApp();
+    if (e.key === "Escape") hideAddAppModal();
+  });
+
+  // App profiles
+  document.getElementById("actions-profile")?.addEventListener("change", (e) => {
+    const v = (e.target as HTMLSelectElement).value;
+    activeProfileIndex = v === "default" ? null : parseInt(v, 10);
+    renderGrid();
+  });
+  document.getElementById("btn-add-profile")?.addEventListener("click", () => openProfileModal(null));
+  document.getElementById("profile-cancel")?.addEventListener("click", closeProfileModal);
+  document.getElementById("profile-save")?.addEventListener("click", () => void saveProfile());
+  document.getElementById("profile-delete")?.addEventListener("click", () => {
+    if (editingProfileIndex === null) return;
+    const idx = editingProfileIndex;
+    closeProfileModal();
+    void removeProfile(idx);
+  });
+  document.getElementById("profile-modal")?.addEventListener("click", (e) => {
+    if (e.target === document.getElementById("profile-modal")) closeProfileModal();
+  });
+  document.getElementById("profile-name")?.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeProfileModal();
+  });
+
+  // Running-apps picker
+  document.getElementById("btn-pick-apps")?.addEventListener("click", () => void openAppPicker("profile-apps"));
+  document.getElementById("app-picker-cancel")?.addEventListener("click", closeAppPicker);
+  document.getElementById("app-picker-add")?.addEventListener("click", applyAppPicker);
+  document.getElementById("app-picker-refresh")?.addEventListener("click", () => void openAppPicker(pickerTargetInputId));
+  document.getElementById("app-picker-search")?.addEventListener("input", renderPickerList);
+  document.getElementById("app-picker-modal")?.addEventListener("click", (e) => {
+    if (e.target === document.getElementById("app-picker-modal")) closeAppPicker();
+  });
+
+  window.addEventListener("keydown", (event) => {
+    if (!isRecordingShortcut) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const shortcut = shortcutFromKeyboardEvent(event);
+    if (!shortcut || !shortcut.includes("+")) return;
+    const error = validateShortcut(shortcut, normalizeShortcut);
+    if (error) {
+      setActivationError(error);
+      return;
+    }
+    (document.getElementById("activation-shortcut-raw") as HTMLInputElement).value = shortcut;
+    (document.getElementById("activation-shortcut") as HTMLInputElement).value = humanizeShortcut(shortcut);
+    setRecordingState(false);
+    setActivationError("");
+  }, true);
+}
+
+void init();
