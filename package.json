@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "build:release": "tauri build --no-bundle",
     "test:overlay-event": "tsc src/overlayEventState.ts --target ES2020 --module ES2020 --moduleResolution bundler --outDir .tmp/overlay-event-state --skipLibCheck true --noEmit false && node tests/overlayEventState.test.mjs",
     "test:overlay-hit": "tsc src/overlayHitTest.ts --target ES2020 --module ES2020 --moduleResolution bundler --outDir .tmp/overlay-hit-test --skipLibCheck true --noEmit false && node tests/overlayHitTest.test.mjs",
     "test:action-validation": "tsc src/actionValueValidation.ts --target ES2020 --module ES2020 --moduleResolution bundler --outDir .tmp/action-value-validation --skipLibCheck true --noEmit false && node tests/actionValueValidation.test.mjs",

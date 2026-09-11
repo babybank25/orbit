@@ -67,12 +67,11 @@ root ที่เกี่ยวจริง
 - source hygiene regression: `npm run test:hygiene`
 - workflow contract regression: `npm run test:workflow`
 - lint: `cargo clippy -- -D warnings`
-- release build ที่ถูกต้องสำหรับ app ใช้งานจริง: `npx tauri build`
+- release build ที่ถูกต้องสำหรับ app ใช้งานจริง: `npm run build:release` หรือ `npx tauri build --no-bundle`
 - release exe หลักที่ต้องเปิดทดสอบ: `D:/Orbit/src-tauri/target/release/Orbit.exe`
-- installer หลัก: `D:/Orbit/src-tauri/target/release/bundle/nsis/Orbit_0.1.0_x64-setup.exe`
-- MSI installer: `D:/Orbit/src-tauri/target/release/bundle/msi/Orbit_0.1.0_x64_en-US.msi`
+- repo นี้กำหนด policy เป็น **no bundle only** จึงไม่สร้าง NSIS/MSI installer ใน release workflow ปกติ
 
-ห้ามใช้ `cargo build --release` อย่างเดียวเพื่อทดสอบ app จริง เพราะ binary แบบนั้นอาจยังโหลด `devUrl` (`http://127.0.0.1:1420`) และเจอ `ERR_CONNECTION_REFUSED` ถ้าไม่มี dev server รันอยู่ ต้องใช้ Tauri build pipeline เพื่อ bundle frontend assets จาก `D:/Orbit/dist` เข้า app
+ห้ามใช้ `cargo build --release` อย่างเดียวเพื่อทดสอบ app จริง เพราะ binary แบบนั้นอาจยังโหลด `devUrl` (`http://127.0.0.1:1420`) และเจอ `ERR_CONNECTION_REFUSED` ถ้าไม่มี dev server รันอยู่ ต้องใช้ Tauri build pipeline แบบ `--no-bundle` เพื่อฝัง production frontend assets จาก `D:/Orbit/dist` เข้า app โดยไม่สร้าง installer
 
 Tauri config
 
@@ -1095,8 +1094,9 @@ verification: `cargo test --lib` 66 passed, `cargo clippy --all-targets` clean, 
 2. ตรวจ build เร็ว:
    - `cargo check` จาก `D:/Orbit/src-tauri`
    - `npm run build` จาก `D:/Orbit`
-3. build app จริง:
-   - `npx tauri build` จาก `D:/Orbit`
+3. build app จริงแบบ no bundle:
+   - `npm run build:release` จาก `D:/Orbit`
+   - หรือ `npx tauri build --no-bundle`
 4. เปิด app ที่ถูกต้อง:
    - `D:/Orbit/src-tauri/target/release/Orbit.exe`
 5. verify process:
