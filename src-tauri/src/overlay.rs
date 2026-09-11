@@ -280,16 +280,26 @@ pub fn hide_overlay(window: &WebviewWindow) {
     if let Err(e) = window.emit("overlay-hidden", ()) {
         append_runtime_trace(&format!("overlay.hide.event.err {}", e));
     }
-    if let Err(e) = window.hide() {
+    let first_hide_failed = if let Err(e) = window.hide() {
         error!("Failed to hide overlay: {}", e);
         append_runtime_trace(&format!("overlay.hide.err {}", e));
+        true
     } else {
         append_runtime_trace("overlay.hide.ok");
-    }
+        false
+    };
     if let Err(e) = window.set_position(PhysicalPosition::new(-10_000, -10_000)) {
         append_runtime_trace(&format!("overlay.hide.reposition.err {}", e));
     } else {
         append_runtime_trace("overlay.hide.reposition.ok");
+    }
+    if first_hide_failed {
+        if let Err(e) = window.hide() {
+            error!("Failed to hide overlay after reposition retry: {}", e);
+            append_runtime_trace(&format!("overlay.hide.retry.err {}", e));
+        } else {
+            append_runtime_trace("overlay.hide.retry.ok");
+        }
     }
 }
 

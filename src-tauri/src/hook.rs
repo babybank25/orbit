@@ -28,7 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 #[derive(Debug, Clone, Copy)]
 pub enum HookEvent {
     Mouse(MouseEvent),
-    ActivationStart { origin: Point, timestamp_ms: u64 },
+    ActivationStart { origin: Point },
     ActivationEnd,
 }
 
@@ -258,23 +258,18 @@ unsafe fn key_is_down(vk: i32) -> bool {
     (GetKeyState(vk) as u16 & 0x8000) != 0
 }
 
-fn emit_activation_start_from_point(pt: POINT, timestamp_ms: u64) {
+fn emit_activation_start_from_point(pt: POINT) {
     ACTIVATION_ACTIVE.store(true, Ordering::Relaxed);
     append_runtime_trace(&format!("hook.activation.start {},{}", pt.x, pt.y));
     send_hook_event(HookEvent::ActivationStart {
         origin: Point { x: pt.x, y: pt.y },
-        timestamp_ms,
     });
 }
 
 fn emit_activation_start_from_cursor() {
     let mut pt = POINT::default();
     if unsafe { GetCursorPos(&mut pt) }.is_ok() {
-        let timestamp_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_millis() as u64)
-            .unwrap_or_default();
-        emit_activation_start_from_point(pt, timestamp_ms);
+        emit_activation_start_from_point(pt);
     }
 }
 
@@ -519,7 +514,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
                                     left_down, right_down
                                 );
                                 COMBO_CONSUMED.store(true, Ordering::Relaxed);
-                                emit_activation_start_from_point(ms.pt, ms.time as u64);
+                                emit_activation_start_from_point(ms.pt);
                                 return LRESULT(1);
                             }
                         } else if is_left_right_combo_end(msg_id) && activation_active {
@@ -530,7 +525,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
                     ActivationMouseCombo::MiddleMouse => {
                         if button == MouseButton::Middle {
                             if is_down && !activation_active {
-                                emit_activation_start_from_point(ms.pt, ms.time as u64);
+                                emit_activation_start_from_point(ms.pt);
                             } else if !is_down && activation_active {
                                 emit_activation_end();
                             }
@@ -540,7 +535,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
                     ActivationMouseCombo::MouseButton4 => {
                         if button == MouseButton::X1 {
                             if is_down && !activation_active {
-                                emit_activation_start_from_point(ms.pt, ms.time as u64);
+                                emit_activation_start_from_point(ms.pt);
                             } else if !is_down && activation_active {
                                 emit_activation_end();
                             }
@@ -550,7 +545,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
                     ActivationMouseCombo::MouseButton5 => {
                         if button == MouseButton::X2 {
                             if is_down && !activation_active {
-                                emit_activation_start_from_point(ms.pt, ms.time as u64);
+                                emit_activation_start_from_point(ms.pt);
                             } else if !is_down && activation_active {
                                 emit_activation_end();
                             }
@@ -565,7 +560,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
                                 if ms.time as u64 - *last <= DOUBLE_CLICK_THRESHOLD_MS
                                     && !activation_active
                                 {
-                                    emit_activation_start_from_point(ms.pt, ms.time as u64);
+                                    emit_activation_start_from_point(ms.pt);
                                     **guard.as_mut().unwrap() = None;
                                     return LRESULT(1);
                                 }
@@ -587,7 +582,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
                         button,
                     ) {
                         if is_down && !activation_active {
-                            emit_activation_start_from_point(ms.pt, ms.time as u64);
+                            emit_activation_start_from_point(ms.pt);
                         } else if !is_down && activation_active {
                             emit_activation_end();
                         }

@@ -34,6 +34,32 @@ fn latest_config_or_cached(app_handle: &AppHandle, cached: &AppConfig) -> AppCon
     current_config(app_handle).unwrap_or_else(|| cached.clone())
 }
 
+fn prefer_safety_command(
+    event_command: TriggerCommand,
+    safety_command: TriggerCommand,
+) -> TriggerCommand {
+    match safety_command {
+        TriggerCommand::None => event_command,
+        command => command,
+    }
+}
+
+fn elapsed_ms(started_at: Instant) -> u64 {
+    started_at.elapsed().as_millis() as u64
+}
+
+fn cleanup_visible_overlay(app_handle: &AppHandle, trace_reason: &str) {
+    append_runtime_trace(trace_reason);
+    set_overlay_active(false);
+    clear_trigger_capture();
+    reset_mouse_states();
+    if let Some(window) = app_handle.get_webview_window("overlay") {
+        overlay::hide_overlay(&window);
+    } else {
+        append_runtime_trace("trigger_loop.cleanup.window_missing");
+    }
+}
+
 fn recover_after_overlay_show_abort(state_machine: &mut TriggerStateMachine, trace_reason: &str) {
     append_runtime_trace(trace_reason);
     clear_trigger_capture();
@@ -61,6 +87,7 @@ pub fn start(app_handle: AppHandle) {
     std::thread::spawn(move || {
         info!("Trigger loop started");
         let tick_rate = Duration::from_millis(16);
+        let clock_start = Instant::now();
         let mut last_tick = Instant::now();
         // The action set currently in effect for an activation. Resolved from the
         // foreground app at ShowOverlay (profile override or global fallback).
@@ -82,7 +109,7 @@ pub fn start(app_handle: AppHandle) {
                 directions_of(&active_actions),
             );
 
-            let cmd = match rx.recv_timeout(timeout) {
+            let event_command = match rx.recv_timeout(timeout) {
                 Ok(HookEvent::Mouse(event)) => {
                     if event.kind == MouseEventKind::Move {
                         if let TriggerState::OverlayVisible { origin, .. } = state_machine.state() {
@@ -93,28 +120,22 @@ pub fn start(app_handle: AppHandle) {
                     }
                     state_machine.handle_event(&event)
                 }
-                Ok(HookEvent::ActivationStart {
-                    origin,
-                    timestamp_ms,
-                }) => state_machine.start_activation(origin, timestamp_ms),
-                Ok(HookEvent::ActivationEnd) => state_machine.end_activation(),
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    let now_ms =
-                        match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
-                            Ok(duration) => duration.as_millis() as u64,
-                            Err(e) => {
-                                error!("System clock error: {}", e);
-                                continue;
-                            }
-                        };
-                    state_machine.tick(now_ms)
+                Ok(HookEvent::ActivationStart { origin }) => {
+                    state_machine.start_activation(origin, elapsed_ms(clock_start))
                 }
+                Ok(HookEvent::ActivationEnd) => state_machine.end_activation(),
+                Err(mpsc::RecvTimeoutError::Timeout) => TriggerCommand::None,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     error!("Hook channel disconnected");
+                    cleanup_visible_overlay(&app_handle, "trigger_loop.channel_disconnected");
                     break;
                 }
             };
 
+            // Tick independently of incoming hook traffic. This keeps hold/timeout
+            // behavior deterministic even when the input channel is continuously busy.
+            let safety_command = state_machine.tick(elapsed_ms(clock_start));
+            let cmd = prefer_safety_command(event_command, safety_command);
             last_tick = Instant::now();
 
             match cmd {
@@ -165,14 +186,7 @@ pub fn start(app_handle: AppHandle) {
                 TriggerCommand::Execute { direction } => {
                     info!("Execute action for direction {:?}", direction);
                     append_runtime_trace(&format!("trigger_loop.execute {:?}", direction));
-                    set_overlay_active(false);
-                    clear_trigger_capture();
-                    reset_mouse_states();
-                    if let Some(window) = app_handle.get_webview_window("overlay") {
-                        overlay::hide_overlay(&window);
-                    } else {
-                        append_runtime_trace("trigger_loop.execute.window_missing");
-                    }
+                    cleanup_visible_overlay(&app_handle, "trigger_loop.execute.cleanup");
                     if let Some(action) = active_actions.get(&direction) {
                         crate::runner::execute_action(action);
                     } else {
@@ -182,14 +196,7 @@ pub fn start(app_handle: AppHandle) {
                 TriggerCommand::Cancel => {
                     info!("Cancel trigger");
                     append_runtime_trace("trigger_loop.cancel");
-                    set_overlay_active(false);
-                    clear_trigger_capture();
-                    reset_mouse_states();
-                    if let Some(window) = app_handle.get_webview_window("overlay") {
-                        overlay::hide_overlay(&window);
-                    } else {
-                        append_runtime_trace("trigger_loop.cancel.window_missing");
-                    }
+                    cleanup_visible_overlay(&app_handle, "trigger_loop.cancel.cleanup");
                 }
             }
         }
@@ -201,6 +208,30 @@ mod tests {
     use super::*;
     use crate::config::Direction;
     use crate::input::{Point, TriggerCommand};
+
+    #[test]
+    fn safety_tick_cancel_wins_over_regular_event_command() {
+        let event_cmd = TriggerCommand::UpdateSelection {
+            selected: Some(Direction::Up),
+        };
+
+        assert_eq!(
+            prefer_safety_command(event_cmd, TriggerCommand::Cancel),
+            TriggerCommand::Cancel
+        );
+    }
+
+    #[test]
+    fn regular_event_command_is_kept_when_tick_has_no_command() {
+        let event_cmd = TriggerCommand::UpdateSelection {
+            selected: Some(Direction::Up),
+        };
+
+        assert_eq!(
+            prefer_safety_command(event_cmd.clone(), TriggerCommand::None),
+            event_cmd
+        );
+    }
 
     #[test]
     fn recover_after_overlay_show_abort_resets_overlay_visible_state() {
