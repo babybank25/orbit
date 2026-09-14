@@ -32,7 +32,7 @@ fn file_name_of(full_path: &str) -> Option<String> {
 
 fn exe_name_for_pid(pid: u32) -> Option<String> {
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
-    let mut buffer = [0u16; 260];
+    let mut buffer = [0u16; 1024];
     let mut len = buffer.len() as u32;
     let ok = unsafe {
         QueryFullProcessImageNameW(

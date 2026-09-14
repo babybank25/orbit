@@ -29,7 +29,7 @@ pub fn get_foreground_executable_name() -> Option<String> {
     let process =
         unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_id).ok()? };
 
-    let mut buffer = [0u16; 260];
+    let mut buffer = [0u16; 1024];
     let mut len = buffer.len() as u32;
     let ok = unsafe {
         QueryFullProcessImageNameW(
