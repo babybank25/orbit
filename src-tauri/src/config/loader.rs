@@ -16,8 +16,13 @@ fn persist_config(path: &Path, config: &AppConfig) {
 
     match serde_json::to_string_pretty(config) {
         Ok(json) => {
-            if let Err(e) = fs::write(path, json) {
-                error!("Failed to write config to {:?}: {}", path, e);
+            let temp_path = path.with_extension("tmp");
+            if let Err(e) = fs::write(&temp_path, &json) {
+                error!("Failed to write config to {:?}: {}", temp_path, e);
+                return;
+            }
+            if let Err(e) = fs::rename(&temp_path, path) {
+                error!("Failed to rename config {:?} to {:?}: {}", temp_path, path, e);
             }
         }
         Err(e) => error!("Failed to serialize config for {:?}: {}", path, e),
@@ -40,7 +45,12 @@ fn load_config_from_path(config_path: &Path) -> AppConfig {
                     }
                 }
                 Err(e) => {
-                    error!("Failed to parse config: {}. Rewriting default config.", e);
+                    error!(
+                        "Failed to parse config: {}. Preserving corrupt file and loading default config.",
+                        e
+                    );
+                    let corrupt_path = config_path.with_extension("corrupt.json");
+                    let _ = fs::copy(config_path, &corrupt_path);
                     let default_cfg = default_config();
                     persist_config(config_path, &default_cfg);
                     default_cfg
@@ -130,6 +140,11 @@ mod tests {
 
         assert_eq!(config.schema_version, 1);
         assert!(written.contains("\"schema_version\": 1"));
+
+        let corrupt_path = config_path.with_extension("corrupt.json");
+        assert!(corrupt_path.exists(), "corrupt backup should be created");
+        let corrupt_content = fs::read_to_string(&corrupt_path).expect("corrupt content");
+        assert_eq!(corrupt_content, "{ invalid json");
 
         cleanup(&config_path);
     }

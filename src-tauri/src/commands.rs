@@ -17,7 +17,9 @@ fn write_validated_config(path: &std::path::Path, config: &AppConfig) -> Result<
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("Create dir error: {}", e))?;
     }
-    std::fs::write(path, json).map_err(|e| format!("Write error: {}", e))
+    let temp_path = path.with_extension("tmp");
+    std::fs::write(&temp_path, &json).map_err(|e| format!("Write error: {}", e))?;
+    std::fs::rename(&temp_path, path).map_err(|e| format!("Rename error: {}", e))
 }
 
 #[tauri::command]
