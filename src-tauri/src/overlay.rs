@@ -196,8 +196,10 @@ pub fn setup_overlay(window: &WebviewWindow) {
 
 pub fn show_overlay(window: &WebviewWindow, origin: Point, config: &AppConfig) {
     append_runtime_trace(&format!("overlay.show.begin {},{}", origin.x, origin.y));
-    let x = origin.x - OVERLAY_HALF_SIZE;
-    let y = origin.y - OVERLAY_HALF_SIZE;
+    let scale_factor = window.scale_factor().unwrap_or(1.0);
+    let physical_half_size = (OVERLAY_HALF_SIZE as f64 * scale_factor).round() as i32;
+    let x = origin.x - physical_half_size;
+    let y = origin.y - physical_half_size;
 
     if let Err(e) = window.set_position(PhysicalPosition::new(x, y)) {
         error!("Failed to set overlay position: {}", e);
@@ -230,9 +232,16 @@ pub fn show_overlay(window: &WebviewWindow, origin: Point, config: &AppConfig) {
 }
 
 pub fn emit_pointer_move(window: &WebviewWindow, origin: Point, x: i32, y: i32) {
+    let scale_factor = window.scale_factor().unwrap_or(1.0);
+    let physical_half_size = (OVERLAY_HALF_SIZE as f64 * scale_factor).round() as i32;
+    let dx_phys = x - (origin.x - physical_half_size);
+    let dy_phys = y - (origin.y - physical_half_size);
+    let logical_x = (dx_phys as f64 / scale_factor).round() as i32;
+    let logical_y = (dy_phys as f64 / scale_factor).round() as i32;
+
     let payload = OverlayPointerMovePayload {
-        x: x - (origin.x - OVERLAY_HALF_SIZE),
-        y: y - (origin.y - OVERLAY_HALF_SIZE),
+        x: logical_x,
+        y: logical_y,
     };
     if let Err(e) = window.emit("overlay-pointer-move", payload) {
         error!("Failed to emit overlay-pointer-move: {}", e);
