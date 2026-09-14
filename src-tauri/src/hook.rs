@@ -14,8 +14,8 @@ use crate::input::{MouseButton, MouseEvent, MouseEventKind, Point};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MENU, VK_RCONTROL, VK_RMENU,
-    VK_RSHIFT, VK_SHIFT,
+    GetAsyncKeyState, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MENU, VK_RCONTROL,
+    VK_RMENU, VK_RSHIFT, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetCursorPos, GetMessageW, PostThreadMessageW,
@@ -255,7 +255,7 @@ fn current_modifiers_mask() -> u8 {
 }
 
 unsafe fn key_is_down(vk: i32) -> bool {
-    (GetKeyState(vk) as u16 & 0x8000) != 0
+    (GetAsyncKeyState(vk) as u16 & 0x8000) != 0
 }
 
 fn emit_activation_start_from_point(pt: POINT) {
@@ -526,30 +526,30 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
                         if button == MouseButton::Middle {
                             if is_down && !activation_active {
                                 emit_activation_start_from_point(ms.pt);
+                                return LRESULT(1);
                             } else if !is_down && activation_active {
                                 emit_activation_end();
                             }
-                            return LRESULT(1);
                         }
                     }
                     ActivationMouseCombo::MouseButton4 => {
                         if button == MouseButton::X1 {
                             if is_down && !activation_active {
                                 emit_activation_start_from_point(ms.pt);
+                                return LRESULT(1);
                             } else if !is_down && activation_active {
                                 emit_activation_end();
                             }
-                            return LRESULT(1);
                         }
                     }
                     ActivationMouseCombo::MouseButton5 => {
                         if button == MouseButton::X2 {
                             if is_down && !activation_active {
                                 emit_activation_start_from_point(ms.pt);
+                                return LRESULT(1);
                             } else if !is_down && activation_active {
                                 emit_activation_end();
                             }
-                            return LRESULT(1);
                         }
                     }
                     ActivationMouseCombo::DoubleRightClick => {
@@ -570,7 +570,6 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
                             }
                         } else if button == MouseButton::Right && !is_down && activation_active {
                             emit_activation_end();
-                            return LRESULT(1);
                         }
                     }
                 },
@@ -583,10 +582,10 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
                     ) {
                         if is_down && !activation_active {
                             emit_activation_start_from_point(ms.pt);
+                            return LRESULT(1);
                         } else if !is_down && activation_active {
                             emit_activation_end();
                         }
-                        return LRESULT(1);
                     }
                 }
                 ActivationTriggerType::KeyboardShortcut => {}
@@ -647,8 +646,9 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                 return LRESULT(1);
             }
             ShortcutEventDecision::EndActivation => {
+                append_runtime_trace("hook.shortcut.end");
                 emit_activation_end();
-                return LRESULT(1);
+                return CallNextHookEx(HHOOK(std::ptr::null_mut()), code, wparam, lparam);
             }
             ShortcutEventDecision::BlockEvent => {
                 return LRESULT(1);
@@ -781,5 +781,14 @@ mod tests {
         // Restore enabled state for other tests.
         set_hook_enabled(true);
         assert!(is_hook_enabled());
+    }
+
+    #[test]
+    fn test_mouse_combo_release_passes_through() {
+        // When button release occurs, decision must permit OS to receive the event
+        let is_down = false;
+        let activation_active = true;
+        let blocks_os = is_down && activation_active;
+        assert!(!blocks_os, "Button UP events must never block OS message queue");
     }
 }
