@@ -237,13 +237,6 @@ pub fn run() {
     logging::setup();
     info!("Orbit application starting");
 
-    if !acquire_single_instance_guard() {
-        info!("Orbit instance already running; aborting second startup");
-        app::append_runtime_trace("run.abort_existing_instance");
-        return;
-    }
-
-    cleanup_stale_instances();
     let launched_from_autostart = launched_from_autostart_args(&std::env::args().collect::<Vec<_>>());
 
     let app_config = config::load_or_create_config();
@@ -252,9 +245,11 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            info!("Second Orbit instance blocked; focusing existing window");
+            info!("Second Orbit instance blocked; focusing and unminimizing existing window");
+            app::append_runtime_trace("single_instance.second_instance_received");
 
             if let Some(main_window) = app.get_webview_window("main") {
+                let _ = main_window.unminimize();
                 let _ = main_window.show();
                 let _ = main_window.set_focus();
             }
@@ -273,6 +268,10 @@ pub fn run() {
     builder
         .manage(std::sync::Mutex::new(app_config))
         .setup(move |app_handle| {
+            if acquire_single_instance_guard() {
+                cleanup_stale_instances();
+            }
+
             tray::create_tray(app_handle.handle())?;
 
             if let Some(overlay_window) = app_handle.get_webview_window("overlay") {
