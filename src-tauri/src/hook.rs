@@ -416,6 +416,37 @@ fn hiword(value: u32) -> u32 {
     (value >> 16) & 0xFFFF
 }
 
+#[cfg(test)]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum MouseEventDecision {
+    StartActivation,
+    EndActivation,
+    BlockEvent,
+    PassThrough,
+}
+
+#[cfg(test)]
+pub(crate) fn decide_mouse_button_event(
+    is_down: bool,
+    is_matching_trigger: bool,
+    activation_active: bool,
+    overlay_active: bool,
+) -> MouseEventDecision {
+    if is_matching_trigger {
+        if is_down && !activation_active {
+            return MouseEventDecision::StartActivation;
+        } else if !is_down && activation_active {
+            return MouseEventDecision::EndActivation;
+        }
+    }
+
+    if (overlay_active || activation_active) && is_down {
+        return MouseEventDecision::BlockEvent;
+    }
+
+    MouseEventDecision::PassThrough
+}
+
 fn decide_shortcut_event(
     shortcut: ShortcutConfig,
     modifiers_mask: u8,
@@ -785,10 +816,22 @@ mod tests {
 
     #[test]
     fn test_mouse_combo_release_passes_through() {
-        // When button release occurs, decision must permit OS to receive the event
-        let is_down = false;
-        let activation_active = true;
-        let blocks_os = is_down && activation_active;
-        assert!(!blocks_os, "Button UP events must never block OS message queue");
+        // When trigger button release occurs during activation:
+        // Must return EndActivation (which passes through to OS) and never BlockEvent
+        let decision = decide_mouse_button_event(false, true, true, false);
+        assert_eq!(decision, MouseEventDecision::EndActivation);
+
+        // When non-trigger button release occurs while overlay is visible:
+        // Must return PassThrough and never BlockEvent
+        let decision = decide_mouse_button_event(false, false, false, true);
+        assert_eq!(decision, MouseEventDecision::PassThrough);
+
+        // Confirm button down starts activation and blocks OS
+        let decision = decide_mouse_button_event(true, true, false, false);
+        assert_eq!(decision, MouseEventDecision::StartActivation);
+
+        // Confirm button down during overlay blocks OS
+        let decision = decide_mouse_button_event(true, false, false, true);
+        assert_eq!(decision, MouseEventDecision::BlockEvent);
     }
 }

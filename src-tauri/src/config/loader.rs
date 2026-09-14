@@ -35,7 +35,12 @@ fn load_config_from_path(config_path: &Path) -> AppConfig {
             Ok(content) => match serde_json::from_str::<AppConfig>(&content) {
                 Ok(config) => {
                     if let Err(e) = validate_config(&config) {
-                        error!("Config validation failed: {}. Rewriting default config.", e);
+                        error!(
+                            "Config validation failed: {}. Preserving corrupt file and loading default config.",
+                            e
+                        );
+                        let corrupt_path = config_path.with_extension("corrupt.json");
+                        let _ = fs::copy(config_path, &corrupt_path);
                         let default_cfg = default_config();
                         persist_config(config_path, &default_cfg);
                         default_cfg
@@ -162,6 +167,11 @@ mod tests {
 
         assert_eq!(config.schema_version, 1);
         assert!(written.contains("\"schema_version\": 1"));
+
+        let corrupt_path = config_path.with_extension("corrupt.json");
+        assert!(corrupt_path.exists(), "corrupt backup should be created on schema validation failure");
+        let corrupt_content = fs::read_to_string(&corrupt_path).expect("corrupt content");
+        assert!(corrupt_content.contains("\"schema_version\": 99"));
 
         cleanup(&config_path);
     }

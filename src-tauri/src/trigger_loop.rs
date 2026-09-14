@@ -9,7 +9,7 @@ use crate::foreground::{get_foreground_executable_name, is_disabled_app};
 use crate::hook::{
     clear_trigger_capture, reset_mouse_states, set_overlay_active, start_mouse_hook, HookEvent,
 };
-use crate::input::{MouseEventKind, TriggerCommand, TriggerState, TriggerStateMachine};
+use crate::input::{MouseEvent, MouseEventKind, TriggerCommand, TriggerState, TriggerStateMachine};
 use crate::overlay;
 
 fn current_config(app_handle: &AppHandle) -> Option<AppConfig> {
@@ -125,27 +125,19 @@ pub fn start(app_handle: AppHandle) {
             };
 
             let event_command = match event {
-                Some(HookEvent::Mouse(mut event)) => {
-                    if event.kind == MouseEventKind::Move {
-                        while let Ok(next) = rx.try_recv() {
-                            match next {
-                                HookEvent::Mouse(next_mouse)
-                                    if next_mouse.kind == MouseEventKind::Move =>
-                                {
-                                    event = next_mouse;
-                                }
-                                other => {
-                                    pending_event = Some(other);
-                                    break;
-                                }
-                            }
-                        }
+                Some(HookEvent::Mouse(event)) => {
+                    let event = if event.kind == MouseEventKind::Move {
+                        let (latest, pending) = drain_mouse_moves(event, &rx);
+                        pending_event = pending;
                         if let TriggerState::OverlayVisible { origin, .. } = state_machine.state() {
                             if let Some(window) = app_handle.get_webview_window("overlay") {
-                                overlay::emit_pointer_move(&window, *origin, event.x, event.y);
+                                overlay::emit_pointer_move(&window, *origin, latest.x, latest.y);
                             }
                         }
-                    }
+                        latest
+                    } else {
+                        event
+                    };
                     state_machine.handle_event(&event)
                 }
                 Some(HookEvent::ActivationStart { origin }) => {
@@ -226,6 +218,26 @@ pub fn start(app_handle: AppHandle) {
         });
 }
 
+pub(crate) fn drain_mouse_moves(
+    initial: MouseEvent,
+    rx: &mpsc::Receiver<HookEvent>,
+) -> (MouseEvent, Option<HookEvent>) {
+    let mut latest = initial;
+    let mut pending = None;
+    while let Ok(next) = rx.try_recv() {
+        match next {
+            HookEvent::Mouse(next_mouse) if next_mouse.kind == MouseEventKind::Move => {
+                latest = next_mouse;
+            }
+            other => {
+                pending = Some(other);
+                break;
+            }
+        }
+    }
+    (latest, pending)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,5 +281,69 @@ mod tests {
         recover_after_overlay_show_abort(&mut sm, "test.abort");
 
         assert_eq!(*sm.state(), TriggerState::Idle);
+    }
+
+    #[test]
+    fn drain_mouse_moves_coalesces_consecutive_moves() {
+        let (tx, rx) = mpsc::channel();
+        for i in 1..=5 {
+            tx.send(HookEvent::Mouse(MouseEvent {
+                kind: MouseEventKind::Move,
+                x: i * 10,
+                y: i * 20,
+                timestamp_ms: i as u64,
+                injected: false,
+            }))
+            .unwrap();
+        }
+
+        let initial = MouseEvent {
+            kind: MouseEventKind::Move,
+            x: 0,
+            y: 0,
+            timestamp_ms: 0,
+            injected: false,
+        };
+
+        let (latest, pending) = drain_mouse_moves(initial, &rx);
+        assert_eq!(latest.x, 50);
+        assert_eq!(latest.y, 100);
+        assert_eq!(latest.timestamp_ms, 5);
+        assert!(pending.is_none());
+    }
+
+    #[test]
+    fn drain_mouse_moves_stops_at_non_move_event() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(HookEvent::Mouse(MouseEvent {
+            kind: MouseEventKind::Move,
+            x: 10,
+            y: 20,
+            timestamp_ms: 1,
+            injected: false,
+        }))
+        .unwrap();
+        tx.send(HookEvent::ActivationEnd).unwrap();
+        tx.send(HookEvent::Mouse(MouseEvent {
+            kind: MouseEventKind::Move,
+            x: 99,
+            y: 99,
+            timestamp_ms: 2,
+            injected: false,
+        }))
+        .unwrap();
+
+        let initial = MouseEvent {
+            kind: MouseEventKind::Move,
+            x: 0,
+            y: 0,
+            timestamp_ms: 0,
+            injected: false,
+        };
+
+        let (latest, pending) = drain_mouse_moves(initial, &rx);
+        assert_eq!(latest.x, 10);
+        assert_eq!(latest.y, 20);
+        assert!(matches!(pending, Some(HookEvent::ActivationEnd)));
     }
 }

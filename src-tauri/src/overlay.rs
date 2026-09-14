@@ -194,12 +194,39 @@ pub fn setup_overlay(window: &WebviewWindow) {
     }
 }
 
+pub fn monitor_scale_factor_at_point(window: &WebviewWindow, point: Point) -> f64 {
+    window
+        .monitor_from_point(point.x as f64, point.y as f64)
+        .ok()
+        .flatten()
+        .map(|m| m.scale_factor())
+        .or_else(|| window.scale_factor().ok())
+        .unwrap_or(1.0)
+}
+
+pub fn calculate_overlay_window_position(origin: Point, scale_factor: f64) -> (i32, i32) {
+    let physical_half_size = (OVERLAY_HALF_SIZE as f64 * scale_factor).round() as i32;
+    (origin.x - physical_half_size, origin.y - physical_half_size)
+}
+
+pub fn calculate_pointer_move_logical_offset(
+    origin: Point,
+    x: i32,
+    y: i32,
+    scale_factor: f64,
+) -> (i32, i32) {
+    let physical_half_size = (OVERLAY_HALF_SIZE as f64 * scale_factor).round() as i32;
+    let dx_phys = x - (origin.x - physical_half_size);
+    let dy_phys = y - (origin.y - physical_half_size);
+    let logical_x = (dx_phys as f64 / scale_factor).round() as i32;
+    let logical_y = (dy_phys as f64 / scale_factor).round() as i32;
+    (logical_x, logical_y)
+}
+
 pub fn show_overlay(window: &WebviewWindow, origin: Point, config: &AppConfig) {
     append_runtime_trace(&format!("overlay.show.begin {},{}", origin.x, origin.y));
-    let scale_factor = window.scale_factor().unwrap_or(1.0);
-    let physical_half_size = (OVERLAY_HALF_SIZE as f64 * scale_factor).round() as i32;
-    let x = origin.x - physical_half_size;
-    let y = origin.y - physical_half_size;
+    let scale_factor = monitor_scale_factor_at_point(window, origin);
+    let (x, y) = calculate_overlay_window_position(origin, scale_factor);
 
     if let Err(e) = window.set_position(PhysicalPosition::new(x, y)) {
         error!("Failed to set overlay position: {}", e);
@@ -232,12 +259,8 @@ pub fn show_overlay(window: &WebviewWindow, origin: Point, config: &AppConfig) {
 }
 
 pub fn emit_pointer_move(window: &WebviewWindow, origin: Point, x: i32, y: i32) {
-    let scale_factor = window.scale_factor().unwrap_or(1.0);
-    let physical_half_size = (OVERLAY_HALF_SIZE as f64 * scale_factor).round() as i32;
-    let dx_phys = x - (origin.x - physical_half_size);
-    let dy_phys = y - (origin.y - physical_half_size);
-    let logical_x = (dx_phys as f64 / scale_factor).round() as i32;
-    let logical_y = (dy_phys as f64 / scale_factor).round() as i32;
+    let scale_factor = monitor_scale_factor_at_point(window, origin);
+    let (logical_x, logical_y) = calculate_pointer_move_logical_offset(origin, x, y, scale_factor);
 
     let payload = OverlayPointerMovePayload {
         x: logical_x,
@@ -400,5 +423,52 @@ mod tests {
             types,
             vec!["hotkey", "open_app", "open_folder", "open_url", "paste_text"]
         );
+    }
+
+    #[test]
+    fn window_position_centers_on_origin_for_various_scale_factors() {
+        let origin = Point { x: 1000, y: 800 };
+
+        // 100% scale factor (half size = 220)
+        let (x100, y100) = calculate_overlay_window_position(origin, 1.0);
+        assert_eq!(x100, 780);
+        assert_eq!(y100, 580);
+
+        // 125% scale factor (half size = round(220 * 1.25) = 275)
+        let (x125, y125) = calculate_overlay_window_position(origin, 1.25);
+        assert_eq!(x125, 725);
+        assert_eq!(y125, 525);
+
+        // 150% scale factor (half size = round(220 * 1.5) = 330)
+        let (x150, y150) = calculate_overlay_window_position(origin, 1.5);
+        assert_eq!(x150, 670);
+        assert_eq!(y150, 470);
+
+        // 200% scale factor (half size = round(220 * 2.0) = 440)
+        let (x200, y200) = calculate_overlay_window_position(origin, 2.0);
+        assert_eq!(x200, 560);
+        assert_eq!(y200, 360);
+    }
+
+    #[test]
+    fn pointer_move_logical_offset_converts_physical_delta_correctly() {
+        let origin = Point { x: 1000, y: 800 };
+
+        // At cursor origin, logical offset should always be (OVERLAY_HALF_SIZE, OVERLAY_HALF_SIZE)
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            let (lx, ly) = calculate_pointer_move_logical_offset(origin, origin.x, origin.y, scale);
+            assert_eq!(lx, OVERLAY_HALF_SIZE, "failed for scale {}", scale);
+            assert_eq!(ly, OVERLAY_HALF_SIZE, "failed for scale {}", scale);
+        }
+
+        // At 150% scale, 30 physical pixels right should be 20 logical pixels right
+        let (lx, ly) = calculate_pointer_move_logical_offset(origin, origin.x + 30, origin.y, 1.5);
+        assert_eq!(lx, OVERLAY_HALF_SIZE + 20);
+        assert_eq!(ly, OVERLAY_HALF_SIZE);
+
+        // At 200% scale, 40 physical pixels down should be 20 logical pixels down
+        let (lx, ly) = calculate_pointer_move_logical_offset(origin, origin.x, origin.y + 40, 2.0);
+        assert_eq!(lx, OVERLAY_HALF_SIZE);
+        assert_eq!(ly, OVERLAY_HALF_SIZE + 20);
     }
 }
