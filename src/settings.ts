@@ -806,8 +806,11 @@ async function init() {
     try {
       const parsed = JSON.parse(await file.text()) as AppConfig;
       config = parsed;
+      activeProfileIndex = 0;
       const saved = await saveConfig();
       if (saved) {
+        renderProfiles();
+        renderActionsProfileSelect();
         renderGrid();
         renderTriggerFields();
         renderSettingsPage();
