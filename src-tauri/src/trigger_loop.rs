@@ -95,6 +95,8 @@ pub fn start(app_handle: AppHandle) {
             .map(|c| c.actions)
             .unwrap_or_default();
 
+        let mut pending_event = None;
+
         loop {
             let timeout = tick_rate.saturating_sub(last_tick.elapsed());
             let current_config = match current_config(&app_handle) {
@@ -109,9 +111,35 @@ pub fn start(app_handle: AppHandle) {
                 directions_of(&active_actions),
             );
 
-            let event_command = match rx.recv_timeout(timeout) {
-                Ok(HookEvent::Mouse(event)) => {
+            let event = match pending_event.take() {
+                Some(ev) => Some(ev),
+                None => match rx.recv_timeout(timeout) {
+                    Ok(ev) => Some(ev),
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        error!("Hook channel disconnected");
+                        cleanup_visible_overlay(&app_handle, "trigger_loop.channel_disconnected");
+                        break;
+                    }
+                },
+            };
+
+            let event_command = match event {
+                Some(HookEvent::Mouse(mut event)) => {
                     if event.kind == MouseEventKind::Move {
+                        while let Ok(next) = rx.try_recv() {
+                            match next {
+                                HookEvent::Mouse(next_mouse)
+                                    if next_mouse.kind == MouseEventKind::Move =>
+                                {
+                                    event = next_mouse;
+                                }
+                                other => {
+                                    pending_event = Some(other);
+                                    break;
+                                }
+                            }
+                        }
                         if let TriggerState::OverlayVisible { origin, .. } = state_machine.state() {
                             if let Some(window) = app_handle.get_webview_window("overlay") {
                                 overlay::emit_pointer_move(&window, *origin, event.x, event.y);
@@ -120,16 +148,11 @@ pub fn start(app_handle: AppHandle) {
                     }
                     state_machine.handle_event(&event)
                 }
-                Ok(HookEvent::ActivationStart { origin }) => {
+                Some(HookEvent::ActivationStart { origin }) => {
                     state_machine.start_activation(origin, elapsed_ms(clock_start))
                 }
-                Ok(HookEvent::ActivationEnd) => state_machine.end_activation(),
-                Err(mpsc::RecvTimeoutError::Timeout) => TriggerCommand::None,
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    error!("Hook channel disconnected");
-                    cleanup_visible_overlay(&app_handle, "trigger_loop.channel_disconnected");
-                    break;
-                }
+                Some(HookEvent::ActivationEnd) => state_machine.end_activation(),
+                None => TriggerCommand::None,
             };
 
             // Tick independently of incoming hook traffic. This keeps hold/timeout
