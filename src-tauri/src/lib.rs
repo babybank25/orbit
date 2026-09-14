@@ -236,14 +236,15 @@ pub fn run() {
     app::append_runtime_trace("run.enter");
     logging::setup();
     info!("Orbit application starting");
-    cleanup_stale_instances();
-    let launched_from_autostart = launched_from_autostart_args(&std::env::args().collect::<Vec<_>>());
 
     if !acquire_single_instance_guard() {
         info!("Orbit instance already running; aborting second startup");
         app::append_runtime_trace("run.abort_existing_instance");
         return;
     }
+
+    cleanup_stale_instances();
+    let launched_from_autostart = launched_from_autostart_args(&std::env::args().collect::<Vec<_>>());
 
     let app_config = config::load_or_create_config();
     hook::apply_trigger_config(&app_config);
