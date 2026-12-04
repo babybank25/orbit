@@ -33,6 +33,17 @@ pub fn get_config(state: State<Mutex<AppConfig>>) -> AppConfig {
     }
 }
 
+/// Raw open_url value -> cached real site icon path (may be empty while fetching).
+#[tauri::command]
+pub fn get_site_icons(
+    state: State<Mutex<AppConfig>>,
+) -> std::collections::HashMap<String, String> {
+    let (Ok(config), Some(dir)) = (state.lock(), crate::link_preview::previews_dir()) else {
+        return Default::default();
+    };
+    crate::link_preview::icon_paths(&config, &dir)
+}
+
 #[tauri::command]
 pub fn save_config(
     new_config: AppConfig,
@@ -52,6 +63,7 @@ pub fn save_config(
     let mut lock = state.lock().map_err(|_| "Lock poisoned".to_string())?;
     *lock = new_config;
     crate::hook::apply_trigger_config(&lock);
+    crate::link_preview::refresh_in_background(&lock);
     if let Some(overlay_window) = app.get_webview_window("overlay") {
         crate::overlay::reload_overlay_config(&overlay_window, &lock);
     }

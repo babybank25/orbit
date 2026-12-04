@@ -14,8 +14,8 @@ use crate::input::{MouseButton, MouseEvent, MouseEventKind, Point};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MENU, VK_RCONTROL,
-    VK_RMENU, VK_RSHIFT, VK_SHIFT,
+    GetAsyncKeyState, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MENU, VK_RCONTROL, VK_RMENU,
+    VK_RSHIFT, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetCursorPos, GetMessageW, PostThreadMessageW,
@@ -402,21 +402,37 @@ fn matches_modifier_button(
         ActivationModifierKey::Alt => MOD_ALT,
         ActivationModifierKey::Shift => MOD_SHIFT,
     };
-    let required_button = match config.mouse_button {
+    modifiers_mask & required_modifier != 0 && button == configured_modifier_mouse_button(config)
+}
+
+fn configured_modifier_mouse_button(config: ActivationModifierMouse) -> MouseButton {
+    match config.mouse_button {
         ActivationMouseButton::LeftClick => MouseButton::Left,
         ActivationMouseButton::RightClick => MouseButton::Right,
         ActivationMouseButton::MiddleClick => MouseButton::Middle,
         ActivationMouseButton::MouseButton4 => MouseButton::X1,
         ActivationMouseButton::MouseButton5 => MouseButton::X2,
-    };
-    modifiers_mask & required_modifier != 0 && button == required_button
+    }
+}
+
+fn is_configured_modifier_key(config: ActivationModifierKey, vk: u32) -> bool {
+    match config {
+        ActivationModifierKey::Ctrl => {
+            vk == VK_CONTROL.0 as u32 || vk == VK_LCONTROL.0 as u32 || vk == VK_RCONTROL.0 as u32
+        }
+        ActivationModifierKey::Alt => {
+            vk == VK_MENU.0 as u32 || vk == VK_LMENU.0 as u32 || vk == VK_RMENU.0 as u32
+        }
+        ActivationModifierKey::Shift => {
+            vk == VK_SHIFT.0 as u32 || vk == VK_LSHIFT.0 as u32 || vk == VK_RSHIFT.0 as u32
+        }
+    }
 }
 
 fn hiword(value: u32) -> u32 {
     (value >> 16) & 0xFFFF
 }
 
-#[cfg(test)]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum MouseEventDecision {
     StartActivation,
@@ -436,6 +452,35 @@ pub(crate) fn decide_mouse_button_event(
         if is_down && !activation_active {
             return MouseEventDecision::StartActivation;
         } else if !is_down && activation_active {
+            return MouseEventDecision::EndActivation;
+        }
+    }
+
+    if (overlay_active || activation_active) && is_down {
+        return MouseEventDecision::BlockEvent;
+    }
+
+    MouseEventDecision::PassThrough
+}
+
+/// While the overlay is visible every button-down is reported to the trigger
+/// loop as an escape (the event itself stays blocked by the caller).
+pub(crate) fn should_forward_button_down(overlay_active: bool, is_down: bool) -> bool {
+    overlay_active && is_down
+}
+
+fn decide_modifier_mouse_event(
+    is_down: bool,
+    modifier_matches: bool,
+    button_matches: bool,
+    activation_active: bool,
+    overlay_active: bool,
+) -> MouseEventDecision {
+    if button_matches {
+        if is_down && modifier_matches && !activation_active {
+            return MouseEventDecision::StartActivation;
+        }
+        if !is_down && activation_active {
             return MouseEventDecision::EndActivation;
         }
     }
@@ -470,7 +515,8 @@ fn decide_shortcut_event(
         if shortcut_modifier_released || shortcut_key_released {
             return ShortcutEventDecision::EndActivation;
         }
-        if matches_shortcut || (shortcut.modifiers != 0 && (modifiers_mask & shortcut.modifiers) != 0)
+        if matches_shortcut
+            || (shortcut.modifiers != 0 && (modifiers_mask & shortcut.modifiers) != 0)
         {
             return ShortcutEventDecision::BlockEvent;
         }
@@ -514,6 +560,15 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
         }
 
         if let Some((button, is_down)) = mouse_button_from_event(msg_id, ms) {
+            if should_forward_button_down(overlay_active, is_down) {
+                send_hook_event(HookEvent::Mouse(MouseEvent {
+                    kind: MouseEventKind::ButtonDown(button),
+                    x: ms.pt.x,
+                    y: ms.pt.y,
+                    timestamp_ms: ms.time as u64,
+                    injected: false,
+                }));
+            }
             match button {
                 MouseButton::Left => {
                     LEFT_DOWN.store(is_down, Ordering::Relaxed);
@@ -606,17 +661,30 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
                 },
                 ActivationTriggerType::ModifierMouse => {
                     let modifiers_mask = current_modifiers_mask();
-                    if matches_modifier_button(
-                        runtime_config.modifier_mouse,
-                        modifiers_mask,
-                        button,
+                    let button_matches =
+                        configured_modifier_mouse_button(runtime_config.modifier_mouse) == button;
+                    match decide_modifier_mouse_event(
+                        is_down,
+                        matches_modifier_button(
+                            runtime_config.modifier_mouse,
+                            modifiers_mask,
+                            button,
+                        ),
+                        button_matches,
+                        activation_active,
+                        overlay_active,
                     ) {
-                        if is_down && !activation_active {
+                        MouseEventDecision::StartActivation => {
                             emit_activation_start_from_point(ms.pt);
                             return LRESULT(1);
-                        } else if !is_down && activation_active {
+                        }
+                        MouseEventDecision::EndActivation => {
                             emit_activation_end();
                         }
+                        MouseEventDecision::BlockEvent => {
+                            return LRESULT(1);
+                        }
+                        MouseEventDecision::PassThrough => {}
                     }
                 }
                 ActivationTriggerType::KeyboardShortcut => {}
@@ -649,19 +717,30 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
         }
         let msg_id = wparam.0 as u32;
         let runtime_config = current_runtime_trigger_config();
-        if runtime_config.trigger_type != ActivationTriggerType::KeyboardShortcut {
-            return CallNextHookEx(HHOOK(std::ptr::null_mut()), code, wparam, lparam);
-        }
-
         let is_key_down = msg_id == WM_KEYDOWN || msg_id == WM_SYSKEYDOWN;
         let is_key_up = msg_id == WM_KEYUP || msg_id == WM_SYSKEYUP;
         if !is_key_down && !is_key_up {
             return CallNextHookEx(HHOOK(std::ptr::null_mut()), code, wparam, lparam);
         }
 
+        let vk = kb.vkCode;
+
+        if runtime_config.trigger_type == ActivationTriggerType::ModifierMouse {
+            if is_key_up
+                && ACTIVATION_ACTIVE.load(Ordering::Relaxed)
+                && is_configured_modifier_key(runtime_config.modifier_mouse.modifier, vk)
+            {
+                emit_activation_end();
+            }
+            return CallNextHookEx(HHOOK(std::ptr::null_mut()), code, wparam, lparam);
+        }
+
+        if runtime_config.trigger_type != ActivationTriggerType::KeyboardShortcut {
+            return CallNextHookEx(HHOOK(std::ptr::null_mut()), code, wparam, lparam);
+        }
+
         let shortcut = runtime_config.shortcut;
         let modifiers_mask = current_modifiers_mask();
-        let vk = kb.vkCode;
         let activation_active = ACTIVATION_ACTIVE.load(Ordering::Relaxed);
 
         match decide_shortcut_event(
@@ -702,6 +781,14 @@ fn is_left_right_combo_end(msg_id: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn button_down_forwarded_only_while_overlay_visible() {
+        assert!(should_forward_button_down(true, true));
+        assert!(!should_forward_button_down(false, true));
+        assert!(!should_forward_button_down(true, false));
+        assert!(!should_forward_button_down(false, false));
+    }
 
     #[test]
     fn parses_shortcut_config() {
@@ -825,7 +912,6 @@ mod tests {
         // Must return PassThrough and never BlockEvent
         let decision = decide_mouse_button_event(false, false, false, true);
         assert_eq!(decision, MouseEventDecision::PassThrough);
-
         // Confirm button down starts activation and blocks OS
         let decision = decide_mouse_button_event(true, true, false, false);
         assert_eq!(decision, MouseEventDecision::StartActivation);
@@ -833,5 +919,77 @@ mod tests {
         // Confirm button down during overlay blocks OS
         let decision = decide_mouse_button_event(true, false, false, true);
         assert_eq!(decision, MouseEventDecision::BlockEvent);
+    }
+
+    #[test]
+    fn modifier_mouse_button_release_ends_after_modifier_was_released() {
+        assert_eq!(
+            decide_modifier_mouse_event(false, false, true, true, true),
+            MouseEventDecision::EndActivation
+        );
+    }
+
+    #[test]
+    fn modifier_mouse_wrong_button_release_does_not_end_activation() {
+        assert_eq!(
+            decide_modifier_mouse_event(false, false, false, true, true),
+            MouseEventDecision::PassThrough
+        );
+    }
+
+    #[test]
+    fn modifier_mouse_start_still_requires_modifier_and_button() {
+        assert_eq!(
+            decide_modifier_mouse_event(true, false, true, false, false),
+            MouseEventDecision::PassThrough
+        );
+        assert_eq!(
+            decide_modifier_mouse_event(true, true, true, false, false),
+            MouseEventDecision::StartActivation
+        );
+    }
+
+    #[test]
+    fn configured_modifier_key_matches_generic_and_side_specific_virtual_keys() {
+        assert!(is_configured_modifier_key(
+            ActivationModifierKey::Ctrl,
+            VK_CONTROL.0 as u32
+        ));
+        assert!(is_configured_modifier_key(
+            ActivationModifierKey::Ctrl,
+            VK_LCONTROL.0 as u32
+        ));
+        assert!(is_configured_modifier_key(
+            ActivationModifierKey::Ctrl,
+            VK_RCONTROL.0 as u32
+        ));
+        assert!(is_configured_modifier_key(
+            ActivationModifierKey::Alt,
+            VK_MENU.0 as u32
+        ));
+        assert!(is_configured_modifier_key(
+            ActivationModifierKey::Alt,
+            VK_LMENU.0 as u32
+        ));
+        assert!(is_configured_modifier_key(
+            ActivationModifierKey::Alt,
+            VK_RMENU.0 as u32
+        ));
+        assert!(is_configured_modifier_key(
+            ActivationModifierKey::Shift,
+            VK_SHIFT.0 as u32
+        ));
+        assert!(is_configured_modifier_key(
+            ActivationModifierKey::Shift,
+            VK_LSHIFT.0 as u32
+        ));
+        assert!(is_configured_modifier_key(
+            ActivationModifierKey::Shift,
+            VK_RSHIFT.0 as u32
+        ));
+        assert!(!is_configured_modifier_key(
+            ActivationModifierKey::Alt,
+            0x41
+        ));
     }
 }

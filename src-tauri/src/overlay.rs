@@ -18,6 +18,12 @@ pub struct OverlayItem {
     pub label: String,
     pub action_type: String,
     pub icon: String,
+    /// Short "what will run" text for the center-hub preview.
+    pub detail: String,
+    /// Cached og:image file for open_url actions (see link_preview).
+    pub image: Option<String>,
+    /// Cached real site icon file (SVG preferred) for open_url actions.
+    pub favicon: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -48,6 +54,30 @@ fn direction_to_icon(action: &ActionConfig) -> String {
     }
 }
 
+/// Preview text for an action. paste_text stays empty on purpose so its
+/// content never appears on screen (e.g. while screen sharing).
+fn action_detail(action: &ActionConfig) -> String {
+    match action {
+        ActionConfig::OpenUrl { value, .. } => url_host(value),
+        ActionConfig::OpenApp { value, .. } => last_path_segment(value).to_string(),
+        ActionConfig::OpenFolder { value, .. } => format!("…\\{}", last_path_segment(value)),
+        ActionConfig::Hotkey { value, .. } => value.clone(),
+        ActionConfig::PasteText { .. } => String::new(),
+    }
+}
+
+fn url_host(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or(rest).to_ascii_lowercase();
+    host.strip_prefix("www.").map(str::to_string).unwrap_or(host)
+}
+
+fn last_path_segment(path: &str) -> &str {
+    path.split(['\\', '/'])
+        .rfind(|segment| !segment.is_empty())
+        .unwrap_or(path)
+}
+
 fn direction_to_key(dir: Direction) -> String {
     match dir {
         Direction::Up => "up".to_string(),
@@ -62,6 +92,22 @@ fn direction_to_key(dir: Direction) -> String {
 }
 
 fn build_action_items(config: &AppConfig) -> Vec<OverlayItem> {
+    build_action_items_with(config, crate::link_preview::previews_dir().as_deref())
+}
+
+fn site_assets(action: &ActionConfig, previews: Option<&std::path::Path>) -> (Option<String>, Option<String>) {
+    let (ActionConfig::OpenUrl { value, .. }, Some(dir)) = (action, previews) else {
+        return (None, None);
+    };
+    let Some(site) = crate::link_preview::normalize_site_url(value) else {
+        return (None, None);
+    };
+    let assets = crate::link_preview::cached_assets(dir, &site);
+    let as_string = |p: std::path::PathBuf| p.to_string_lossy().into_owned();
+    (assets.image.map(as_string), assets.icon.map(as_string))
+}
+
+fn build_action_items_with(config: &AppConfig, previews: Option<&std::path::Path>) -> Vec<OverlayItem> {
     let order = if config.overlay.items == 4 {
         vec![
             Direction::Up,
@@ -101,11 +147,15 @@ fn build_action_items(config: &AppConfig) -> Vec<OverlayItem> {
                     ActionConfig::PasteText { .. } => "paste_text",
                 }
                 .to_string();
+                let (image, favicon) = site_assets(action, previews);
                 OverlayItem {
                     direction: direction_to_key(dir),
                     label,
                     action_type,
                     icon: direction_to_icon(action),
+                    detail: action_detail(action),
+                    image,
+                    favicon,
                 }
             })
         })
@@ -270,7 +320,6 @@ pub fn emit_pointer_move(window: &WebviewWindow, origin: Point, x: i32, y: i32) 
         error!("Failed to emit overlay-pointer-move: {}", e);
     }
 }
-
 pub fn update_overlay_selection(
     window: &WebviewWindow,
     config: &AppConfig,
@@ -339,6 +388,84 @@ pub fn hide_overlay(window: &WebviewWindow) {
 mod tests {
     use super::*;
     use crate::config::defaults::default_config;
+
+    fn url(v: &str) -> ActionConfig {
+        ActionConfig::OpenUrl { label: "x".into(), value: v.into() }
+    }
+
+    #[test]
+    fn action_detail_url_shows_bare_host() {
+        assert_eq!(action_detail(&url("https://www.youtube.com/")), "youtube.com");
+        assert_eq!(action_detail(&url("https://www.facebook.com/?locale=th_TH")), "facebook.com");
+        assert_eq!(action_detail(&url("localhost:3000/x")), "localhost:3000");
+        assert_eq!(action_detail(&url("http://GitHub.com/dashboard")), "github.com");
+        assert_eq!(action_detail(&url("https://example.com#top")), "example.com");
+    }
+
+    #[test]
+    fn action_detail_app_shows_file_name() {
+        let app = |v: &str| ActionConfig::OpenApp { label: "x".into(), value: v.into() };
+        assert_eq!(action_detail(&app("C:\\Program Files\\Code\\Code.exe")), "Code.exe");
+        assert_eq!(action_detail(&app("C:/tools/app.exe")), "app.exe");
+    }
+
+    #[test]
+    fn action_detail_folder_shows_last_segment() {
+        let dir = |v: &str| ActionConfig::OpenFolder { label: "x".into(), value: v.into() };
+        assert_eq!(action_detail(&dir("D:\\Work\\Downloads\\")), "…\\Downloads");
+        assert_eq!(action_detail(&dir("D:/Work/Music")), "…\\Music");
+    }
+
+    #[test]
+    fn action_detail_hotkey_is_raw_and_paste_is_hidden() {
+        let hk = ActionConfig::Hotkey { label: "x".into(), value: "ctrl+shift+t".into() };
+        assert_eq!(action_detail(&hk), "ctrl+shift+t");
+        let paste = ActionConfig::PasteText { label: "x".into(), value: "my secret address".into() };
+        assert_eq!(action_detail(&paste), "");
+    }
+
+    #[test]
+    fn url_items_carry_cached_site_assets() {
+        let dir = std::env::temp_dir().join(format!("orbit-overlay-assets-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stem = crate::link_preview::cache_stem("https://www.youtube.com/");
+        let icon = dir.join(format!("{stem}-icon.svg"));
+        let image = dir.join(format!("{stem}-image.jpg"));
+        std::fs::write(&icon, "<svg/>").unwrap();
+        std::fs::write(&image, "jpg").unwrap();
+
+        let mut config = default_config();
+        config.actions.clear();
+        config.actions.insert(Direction::Right, url("https://www.youtube.com/"));
+        config.actions.insert(
+            Direction::Left,
+            ActionConfig::Hotkey { label: "k".into(), value: "ctrl+k".into() },
+        );
+        let items = build_action_items_with(&config, Some(&dir));
+        let yt = items.iter().find(|i| i.direction == "right").unwrap();
+        assert_eq!(yt.favicon.as_deref(), Some(icon.to_string_lossy().as_ref()));
+        assert_eq!(yt.image.as_deref(), Some(image.to_string_lossy().as_ref()));
+        let hk = items.iter().find(|i| i.direction == "left").unwrap();
+        assert_eq!(hk.favicon, None);
+        assert_eq!(hk.image, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn overlay_items_carry_detail() {
+        let config = default_config();
+        let items = build_action_items(&config);
+        assert!(!items.is_empty());
+        for item in &items {
+            let dir = config
+                .actions
+                .iter()
+                .find(|(d, _)| direction_to_key(**d) == item.direction)
+                .map(|(_, a)| a)
+                .expect("item comes from a configured action");
+            assert_eq!(item.detail, action_detail(dir));
+        }
+    }
 
     #[test]
     fn test_direction_to_key() {

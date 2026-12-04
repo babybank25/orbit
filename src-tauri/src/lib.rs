@@ -6,7 +6,8 @@ pub mod foreground;
 pub mod hook;
 pub mod input;
 pub mod logging;
-pub mod overlay;
+pub mod link_preview;
+mod overlay;
 pub mod runner;
 pub mod tray;
 pub mod trigger_loop;
@@ -241,6 +242,8 @@ pub fn run() {
 
     let app_config = config::load_or_create_config();
     hook::apply_trigger_config(&app_config);
+    // Fill in any missing site icons/og:images without delaying startup.
+    link_preview::refresh_in_background(&app_config);
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -315,6 +318,7 @@ pub fn run() {
             commands::open_config_path,
             commands::get_system_status,
             commands::list_running_apps,
+            commands::get_site_icons,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

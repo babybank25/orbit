@@ -21,7 +21,12 @@
         "height": 700,
         "minWidth": 900,
         "minHeight": 600,
-        "transparent": false,
+        "transparent": true,
+        "windowEffects": {
+          "effects": [
+            "acrylic"
+          ]
+        },
         "decorations": false,
         "visible": false,
         "resizable": true,
@@ -43,7 +48,13 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": null,
+      "assetProtocol": {
+        "enable": true,
+        "scope": [
+          "$CONFIG/Orbit/previews/**"
+        ]
+      }
     }
   },
   "bundle": {

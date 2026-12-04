@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { validateActionValue } from "./actionValueValidation";
 import { validateShortcut } from "./shortcutValidation";
@@ -163,6 +163,18 @@ function formatActivationSummary(source: Pick<AppConfig, "activation_trigger_typ
   }
 }
 
+// Raw open_url value -> cached real site icon path (filled in the background).
+let siteIcons: Record<string, string> = {};
+
+async function refreshSiteIcons(): Promise<void> {
+  try {
+    siteIcons = await invoke<Record<string, string>>("get_site_icons");
+    renderGrid();
+  } catch {
+    // Icons are decoration; the grid already shows the generic glyphs.
+  }
+}
+
 function renderGrid() {
   const grid = document.getElementById("radial-grid")!;
   grid.innerHTML = "";
@@ -188,8 +200,12 @@ function renderGrid() {
 
     if (isConfigured && action) {
       const icon = TYPE_ICON[action.type] ?? "help_outline";
+      const siteIcon = action.type === "open_url" ? siteIcons[action.value] : undefined;
+      const glyph = siteIcon
+        ? `<img src="${convertFileSrc(siteIcon)}" alt="" class="w-7 h-7 object-contain rounded-md">`
+        : `<span class="material-symbols-outlined text-xl text-primary" style="font-variation-settings:'FILL' 0,'wght' 200">${icon}</span>`;
       cell.innerHTML = `
-        <span class="material-symbols-outlined text-xl text-primary" style="font-variation-settings:'FILL' 0,'wght' 200">${icon}</span>
+        ${glyph}
         <p class="text-2xs font-semibold text-primary truncate w-full px-1">${action.label}</p>
         <p class="text-2xs text-on-surface-variant">${DIR_LABEL[dir] ?? dir}</p>
       `;
@@ -338,6 +354,9 @@ async function saveConfig(): Promise<boolean> {
     await invoke("save_config", { newConfig: config });
     showToast("Config saved");
     renderActivationSettings();
+    // New sites are fetched in the background; pick their icons up shortly after.
+    void refreshSiteIcons();
+    setTimeout(() => void refreshSiteIcons(), 5000);
     return true;
   } catch (e) {
     showToast(String(e), true);
@@ -707,6 +726,7 @@ async function init() {
     renderTriggerFields();
     renderSettingsPage();
     void renderDashboard(); // Load real dashboard data on startup
+    void refreshSiteIcons();
   } catch (e) {
     showToast("Failed to load config: " + String(e), true);
   }
@@ -714,6 +734,7 @@ async function init() {
   const win = getCurrentWindow();
   document.getElementById("btn-minimize")?.addEventListener("click", () => win.minimize());
   document.getElementById("btn-close")?.addEventListener("click", () => win.hide());
+  document.getElementById("btn-zoom")?.addEventListener("click", () => win.toggleMaximize());
 
   document.querySelectorAll("[data-page]").forEach((el) => {
     el.addEventListener("click", () => navigateTo((el as HTMLElement).dataset.page!));
@@ -897,7 +918,6 @@ async function init() {
   document.getElementById("profile-name")?.addEventListener("keydown", (e) => {
     if (e.key === "Escape") closeProfileModal();
   });
-
   // Running-apps picker
   document.getElementById("btn-pick-apps")?.addEventListener("click", () => void openAppPicker("profile-apps"));
   document.getElementById("app-picker-cancel")?.addEventListener("click", closeAppPicker);

@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   applyOverlayConfigReload,
@@ -6,12 +6,16 @@ import {
   applyOverlayShowUpdate,
 } from "./overlayEventState";
 import { findHoveredRadialSector, type RadialSectorItem } from "./overlayHitTest";
+import { hubViewFor } from "./overlayPreview";
 
 interface OverlayItem {
   direction: string;
   label: string;
   action_type: string;
   icon: string;
+  detail: string;
+  image?: string | null;
+  favicon?: string | null;
 }
 
 interface OverlayPayload {
@@ -76,7 +80,21 @@ const DIR_ANGLES: Record<string, number> = {
 const RADIUS_8 = 128;  // radius for 8 items
 const RADIUS_4 = 118;  // radius for 4 items
 
+const ITEM_SIZE = 78;     // keep in sync with .radial-item width in index.html
+const HUB_MAX = 128;
+const HUB_MIN = 72;
+
 const menu = document.getElementById("menu")!;
+const lens = document.getElementById("lens")!;
+const hubIdle = document.getElementById("hub-idle")!;
+const hubPreview = document.getElementById("hub-preview")!;
+const hubIcon = document.getElementById("hub-icon")!;
+const hubFavicon = document.getElementById("hub-favicon") as HTMLImageElement;
+const hubBackdrop = document.getElementById("hub-backdrop")!;
+const hubLabel = document.getElementById("hub-label")!;
+const hubDetail = document.getElementById("hub-detail")!;
+const hubKeys = document.getElementById("hub-keys")!;
+let currentItems: OverlayItem[] = [];
 let isVisible = false;
 let hoveredItemId: string | null = null;
 let selectedItemId: string | null = null;
@@ -121,11 +139,13 @@ function buildPayloadFromConfig(config: AppConfig): OverlayPayload {
             ? "keyboard"
             : "content_paste";
 
+    // Rust fills the real preview detail on every show; bootstrap has none.
     return [{
       direction,
       label: action.label,
       action_type: action.type,
       icon,
+      detail: "",
     }];
   });
 
@@ -159,6 +179,51 @@ function applyOverlaySettings(payload: OverlayPayload) {
   root.style.setProperty("--hover-effects", payload.hover_effects ? "1" : "0");
 }
 
+// Center hub + liquid lens follow the active slot (hover, else backend selection).
+function renderHub() {
+  const activeId = hoveredItemId ?? selectedItemId;
+  const item = currentItems.find((candidate) => candidate.direction === activeId) ?? null;
+  const view = hubViewFor(item);
+  const isPreview = view.mode === "preview";
+
+  menu.classList.toggle("has-preview", isPreview);
+  hubIdle.hidden = isPreview;
+  hubPreview.hidden = !isPreview;
+
+  const activeEl = activeId
+    ? menu.querySelector<HTMLElement>(`.radial-item[data-dir="${activeId}"]`)
+    : null;
+  lens.classList.toggle("is-on", Boolean(activeEl));
+  if (activeEl) {
+    lens.style.setProperty("--tx", activeEl.style.getPropertyValue("--tx"));
+    lens.style.setProperty("--ty", activeEl.style.getPropertyValue("--ty"));
+  }
+
+  if (view.mode !== "preview") {
+    menu.classList.remove("has-backdrop");
+    hubBackdrop.style.backgroundImage = "";
+    return;
+  }
+  // Real site icon replaces the generic glyph; og:image becomes the hub backdrop.
+  hubIcon.hidden = Boolean(view.favicon);
+  hubFavicon.hidden = !view.favicon;
+  if (view.favicon) {
+    hubFavicon.src = convertFileSrc(view.favicon);
+  }
+  hubBackdrop.style.backgroundImage = view.image ? `url("${convertFileSrc(view.image)}")` : "";
+  menu.classList.toggle("has-backdrop", Boolean(view.image));
+  hubIcon.textContent = view.icon;
+  hubLabel.textContent = view.label;
+  hubDetail.textContent = view.detail;
+  hubDetail.hidden = view.detail.length === 0;
+  hubKeys.replaceChildren(...view.keys.map((key) => {
+    const chip = document.createElement("kbd");
+    chip.textContent = key;
+    return chip;
+  }));
+  hubKeys.hidden = view.keys.length === 0;
+}
+
 function setHoveredItem(nextHovered: string | null) {
   if (hoveredItemId === nextHovered) {
     return;
@@ -167,6 +232,7 @@ function setHoveredItem(nextHovered: string | null) {
   menu.querySelectorAll<HTMLElement>(".radial-item").forEach((el) => {
     el.classList.toggle("is-hovered", el.dataset.dir === hoveredItemId);
   });
+  renderHub();
 }
 
 function updateHover(mouseX: number, mouseY: number) {
@@ -201,6 +267,12 @@ function renderItems(payload: OverlayPayload) {
   }));
   hoverItemCount = items;
   hoverDeadzonePx = deadzone_px;
+  currentItems = action_items;
+
+  // The hub may grow until it would touch the inner edge of the slots.
+  const hubSize = Math.max(HUB_MIN, Math.min(HUB_MAX, 2 * (radius - ITEM_SIZE / 2) - 12));
+  menu.style.setProperty("--hub-size", `${hubSize}px`);
+  menu.style.setProperty("--ring-size", `${Math.round(radius * 2 + ITEM_SIZE + 14)}px`);
 
   menu.querySelectorAll<HTMLElement>(".radial-item").forEach((el) => el.remove());
 
@@ -216,9 +288,18 @@ function renderItems(payload: OverlayPayload) {
     el.className = "radial-item";
     el.dataset.dir = item.direction;
 
-    const icon = document.createElement("span");
-    icon.className = "msr material-symbols-rounded";
-    icon.textContent = item.icon;
+    let icon: HTMLElement;
+    if (item.favicon) {
+      const img = document.createElement("img");
+      img.className = "site-icon";
+      img.alt = "";
+      img.src = convertFileSrc(item.favicon);
+      icon = img;
+    } else {
+      icon = document.createElement("span");
+      icon.className = "msr material-symbols-rounded";
+      icon.textContent = item.icon;
+    }
 
     const label = document.createElement("span");
     label.className = "item-label";
@@ -244,6 +325,7 @@ function renderItems(payload: OverlayPayload) {
   if (hoveredItemId && !desiredDirs.has(hoveredItemId)) {
     setHoveredItem(null);
   }
+  renderHub();
 }
 
 window.addEventListener("pointermove", updateHoverFromPointerEvent, { capture: true });
@@ -306,6 +388,7 @@ listen<void>("overlay-hidden", () => {
   applyState(applyOverlayHidden({ isVisible, hoveredItemId }));
   selectedItemId = null;
   setHoveredItem(null);
+  renderHub();
   menu.style.animation = "";
 });
 

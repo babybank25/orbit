@@ -2,7 +2,10 @@ use super::direction::calculate_direction;
 use super::mouse_event::{MouseEvent, MouseEventKind};
 use crate::config::Direction;
 
-const MAX_OVERLAY_VISIBLE_MS: u64 = 5_000;
+/// Safety net for a release event the hook never delivered: the overlay closes
+/// only after this long without any input, never while the user is active.
+/// (A fixed cap since show closed the overlay under users still holding it.)
+const MAX_OVERLAY_IDLE_MS: u64 = 30_000;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point {
@@ -20,7 +23,8 @@ pub enum TriggerState {
     OverlayVisible {
         origin: Point,
         selected: Option<Direction>,
-        shown_at_ms: u64,
+        /// Loop-clock time of the last input seen while visible.
+        last_activity_ms: u64,
     },
 }
 
@@ -127,13 +131,22 @@ impl TriggerStateMachine {
         }
     }
 
-    pub fn handle_event(&mut self, event: &MouseEvent) -> TriggerCommand {
+    /// `now_ms` is the trigger loop clock; hook timestamps use another clock.
+    pub fn handle_event(&mut self, event: &MouseEvent, now_ms: u64) -> TriggerCommand {
         match &mut self.state {
             TriggerState::Idle | TriggerState::Pending { .. } => TriggerCommand::None,
             TriggerState::OverlayVisible {
-                origin, selected, ..
+                origin,
+                selected,
+                last_activity_ms,
             } => match event.kind {
+                // Any click while the overlay is up is an explicit escape.
+                MouseEventKind::ButtonDown(_) => {
+                    self.state = TriggerState::Idle;
+                    TriggerCommand::Cancel
+                }
                 MouseEventKind::Move => {
+                    *last_activity_ms = now_ms;
                     let dx = event.x - origin.x;
                     let dy = event.y - origin.y;
                     let distance = ((dx.pow(2) + dy.pow(2)) as f64).sqrt();
@@ -171,15 +184,17 @@ impl TriggerStateMachine {
                     self.state = TriggerState::OverlayVisible {
                         origin,
                         selected: None,
-                        shown_at_ms: current_time_ms,
+                        last_activity_ms: current_time_ms,
                     };
                     TriggerCommand::ShowOverlay { origin }
                 } else {
                     TriggerCommand::None
                 }
             }
-            TriggerState::OverlayVisible { shown_at_ms, .. } => {
-                if current_time_ms.saturating_sub(*shown_at_ms) > MAX_OVERLAY_VISIBLE_MS {
+            TriggerState::OverlayVisible {
+                last_activity_ms, ..
+            } => {
+                if current_time_ms.saturating_sub(*last_activity_ms) > MAX_OVERLAY_IDLE_MS {
                     self.state = TriggerState::Idle;
                     TriggerCommand::Cancel
                 } else {
@@ -212,13 +227,16 @@ mod tests {
         sm.start_activation(origin, 10);
         assert_eq!(sm.tick(220), TriggerCommand::ShowOverlay { origin });
         assert_eq!(
-            sm.handle_event(&MouseEvent {
+            sm.handle_event(
+                &MouseEvent {
                 kind: MouseEventKind::Move,
                 x: 100,
                 y: 4,
                 timestamp_ms: 230,
                 injected: false,
-            }),
+            },
+                230,
+            ),
             TriggerCommand::UpdateSelection {
                 selected: Some(Direction::Up)
             }
@@ -241,13 +259,16 @@ mod tests {
         sm.start_activation(origin, 10);
         assert_eq!(sm.tick(220), TriggerCommand::ShowOverlay { origin });
         assert_eq!(
-            sm.handle_event(&MouseEvent {
+            sm.handle_event(
+                &MouseEvent {
                 kind: MouseEventKind::Move,
                 x: 100,
                 y: 55,
                 timestamp_ms: 230,
                 injected: false,
-            }),
+            },
+                230,
+            ),
             TriggerCommand::UpdateSelection {
                 selected: Some(Direction::Up)
             }
@@ -283,26 +304,83 @@ mod tests {
         sm.start_activation(origin, 10);
         assert_eq!(sm.tick(220), TriggerCommand::ShowOverlay { origin });
         assert_eq!(
-            sm.handle_event(&MouseEvent {
+            sm.handle_event(
+                &MouseEvent {
                 kind: MouseEventKind::Move,
                 x: 100,
                 y: 196,
                 timestamp_ms: 230,
                 injected: false,
-            }),
+            },
+                230,
+            ),
             TriggerCommand::None
         );
         assert_eq!(sm.end_activation(), TriggerCommand::Cancel);
     }
 
+    fn move_to(x: i32, y: i32) -> MouseEvent {
+        // Hook timestamps run on a different clock than the loop; keep it
+        // deliberately unrelated so tests catch any clock mixing.
+        MouseEvent {
+            kind: MouseEventKind::Move,
+            x,
+            y,
+            timestamp_ms: 5,
+            injected: false,
+        }
+    }
+
+    fn button_down() -> MouseEvent {
+        MouseEvent {
+            kind: MouseEventKind::ButtonDown(crate::input::MouseButton::Left),
+            x: 0,
+            y: 0,
+            timestamp_ms: 5,
+            injected: false,
+        }
+    }
+
     #[test]
-    fn overlay_times_out_and_cancels() {
+    fn overlay_stays_open_while_user_keeps_moving() {
         let mut sm = TriggerStateMachine::new(180, 24.0, 8);
-        sm.start_activation(Point { x: 10, y: 20 }, 1_000);
-        let _ = sm.tick(1_200);
-        let cmd = sm.tick(6_201);
-        assert_eq!(cmd, TriggerCommand::Cancel);
+        let origin = Point { x: 100, y: 100 };
+        sm.start_activation(origin, 40);
+        assert_eq!(sm.tick(220), TriggerCommand::ShowOverlay { origin });
+        let mut t = 220;
+        while t < 60_220 {
+            t += 1_000;
+            let _ = sm.handle_event(&move_to(100 + (t % 7) as i32, 40), t);
+            assert_eq!(sm.tick(t), TriggerCommand::None, "cancelled at loop time {t}");
+        }
+        assert!(matches!(sm.state(), TriggerState::OverlayVisible { .. }));
+    }
+
+    #[test]
+    fn overlay_cancels_after_idle_cap() {
+        let mut sm = TriggerStateMachine::new(180, 24.0, 8);
+        sm.start_activation(Point { x: 10, y: 20 }, 40);
+        let _ = sm.tick(220);
+        assert_eq!(sm.tick(220 + MAX_OVERLAY_IDLE_MS), TriggerCommand::None);
+        assert_eq!(sm.tick(220 + MAX_OVERLAY_IDLE_MS + 1), TriggerCommand::Cancel);
         assert_eq!(*sm.state(), TriggerState::Idle);
+    }
+
+    #[test]
+    fn button_down_while_visible_cancels() {
+        let mut sm = TriggerStateMachine::new(180, 24.0, 8);
+        sm.start_activation(Point { x: 10, y: 20 }, 40);
+        let _ = sm.tick(220);
+        assert_eq!(sm.handle_event(&button_down(), 300), TriggerCommand::Cancel);
+        assert_eq!(*sm.state(), TriggerState::Idle);
+    }
+
+    #[test]
+    fn button_down_while_pending_is_ignored() {
+        let mut sm = TriggerStateMachine::new(180, 24.0, 8);
+        sm.start_activation(Point { x: 10, y: 20 }, 40);
+        assert_eq!(sm.handle_event(&button_down(), 50), TriggerCommand::None);
+        assert!(matches!(sm.state(), TriggerState::Pending { .. }));
     }
 
     use proptest::prelude::*;
@@ -366,13 +444,16 @@ mod tests {
 
             if select {
                 // Drag straight up well past the deadzone → Direction::Up selected.
-                let _ = sm.handle_event(&MouseEvent {
+                let _ = sm.handle_event(
+                &MouseEvent {
                     kind: MouseEventKind::Move,
                     x: 0,
                     y: -200,
                     timestamp_ms: 210,
                     injected: false,
-                });
+                },
+                210,
+            );
                 prop_assert_eq!(
                     sm.end_activation(),
                     TriggerCommand::Execute { direction: Direction::Up }
@@ -395,26 +476,29 @@ mod tests {
             sm.start_activation(origin, 0);
             let _ = sm.tick(200);
             // Move within the deadzone keeps selection None → release cancels.
-            let _ = sm.handle_event(&MouseEvent {
+            let _ = sm.handle_event(
+                &MouseEvent {
                 kind: MouseEventKind::Move,
                 x: dx,
                 y: dy,
                 timestamp_ms: 210,
                 injected: false,
-            });
+            },
+                210,
+            );
             prop_assert_eq!(sm.end_activation(), TriggerCommand::Cancel);
         }
 
         // Feature: orbit-stabilization, Property 9 Overlay timeout emits cancel
         #[test]
-        fn prop_overlay_timeout(dt in 0u64..20_000) {
+        fn prop_overlay_timeout(dt in 0u64..60_000) {
             let mut sm = TriggerStateMachine::new(100, 24.0, 8);
             let origin = Point { x: 1, y: 2 };
             sm.start_activation(origin, 0);
             prop_assert_eq!(sm.tick(200), TriggerCommand::ShowOverlay { origin });
-            // shown_at_ms == 200; elapsed past timeout iff (200 + dt) - 200 > MAX_OVERLAY_VISIBLE_MS
+            // No input since show, so idle time == dt; cancel iff dt > MAX_OVERLAY_IDLE_MS
             let cmd = sm.tick(200 + dt);
-            if dt > MAX_OVERLAY_VISIBLE_MS {
+            if dt > MAX_OVERLAY_IDLE_MS {
                 prop_assert_eq!(cmd, TriggerCommand::Cancel);
                 prop_assert!(matches!(sm.state(), TriggerState::Idle));
             } else {

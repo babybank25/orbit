@@ -138,7 +138,7 @@ pub fn start(app_handle: AppHandle) {
                     } else {
                         event
                     };
-                    state_machine.handle_event(&event)
+                    state_machine.handle_event(&event, elapsed_ms(clock_start))
                 }
                 Some(HookEvent::ActivationStart { origin }) => {
                     state_machine.start_activation(origin, elapsed_ms(clock_start))
