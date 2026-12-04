@@ -184,7 +184,7 @@ function renderGrid() {
 
     if (!dir) {
       cell.className = "aspect-square rounded-full border-2 border-white/10 flex items-center justify-center bg-surface-container";
-      cell.innerHTML = `<span class="material-symbols-outlined text-2xl text-primary/40" style="font-variation-settings:'FILL' 0,'wght' 200">orbit</span>`;
+      cell.innerHTML = `<img src="/orbit-mark.svg" alt="" class="w-12 h-12 opacity-60"/>`;
       grid.appendChild(cell);
       return;
     }
