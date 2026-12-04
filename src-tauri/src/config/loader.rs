@@ -96,6 +96,16 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    #[test]
+    fn trigger_type_toggle_round_trips() {
+        let trigger: crate::config::TriggerConfig = serde_json::from_str(
+            r#"{ "trigger_type": "toggle", "hold_ms": 180, "deadzone_px": 24.0 }"#,
+        )
+        .expect("toggle must parse");
+        assert_eq!(trigger.trigger_type, crate::config::TriggerType::Toggle);
+        assert!(serde_json::to_string(&trigger).unwrap().contains(r#""trigger_type":"toggle""#));
+    }
+
     fn temp_config_path() -> PathBuf {
         let unique = format!(
             "orbit-loader-test-{}-{}",

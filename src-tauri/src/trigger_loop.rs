@@ -110,6 +110,9 @@ pub fn start(app_handle: AppHandle) {
                 current_config.overlay.radius_px,
                 directions_of(&active_actions),
             );
+            state_machine.set_toggle_mode(
+                current_config.trigger.trigger_type == crate::config::TriggerType::Toggle,
+            );
 
             let event = match pending_event.take() {
                 Some(ev) => Some(ev),
@@ -144,6 +147,7 @@ pub fn start(app_handle: AppHandle) {
                     state_machine.start_activation(origin, elapsed_ms(clock_start))
                 }
                 Some(HookEvent::ActivationEnd) => state_machine.end_activation(),
+                Some(HookEvent::Dismiss) => state_machine.dismiss(),
                 None => TriggerCommand::None,
             };
 

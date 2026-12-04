@@ -60,6 +60,8 @@ pub struct TriggerConfig {
 #[serde(rename_all = "snake_case")]
 pub enum TriggerType {
     HoldToOpen,
+    /// Press opens and keeps the overlay; a left click on a slot executes it.
+    Toggle,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]

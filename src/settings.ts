@@ -225,6 +225,16 @@ function renderTriggerFields() {
   if (!config) return;
   (document.getElementById("hold-ms") as HTMLInputElement).value = String(config.trigger.hold_ms);
   (document.getElementById("deadzone-px") as HTMLInputElement).value = String(config.trigger.deadzone_px);
+  (document.getElementById("trigger-mode") as HTMLSelectElement).value = config.trigger.trigger_type;
+  syncHoldFieldState();
+}
+
+// Toggle mode opens instantly, so the hold duration does not apply there.
+function syncHoldFieldState() {
+  const mode = (document.getElementById("trigger-mode") as HTMLSelectElement).value;
+  const hold = document.getElementById("hold-ms") as HTMLInputElement;
+  hold.disabled = mode === "toggle";
+  hold.classList.toggle("opacity-40", hold.disabled);
 }
 
 function renderActivationSettings() {
@@ -687,12 +697,65 @@ async function renderDashboard() {
 }
 
 // ── Add-app modal (replaces window.prompt) ───────────────────────────────────
-function showAddAppModal() {
+let addAppRunning: RunningApp[] = [];
+
+async function showAddAppModal() {
   const modal = document.getElementById("add-app-modal")!;
   const input = document.getElementById("add-app-input") as HTMLInputElement;
   input.value = "";
   modal.classList.remove("hidden");
   input.focus();
+  addAppRunning = [];
+  renderAddAppRunning("Loading running apps…");
+  try {
+    addAppRunning = await invoke<RunningApp[]>("list_running_apps");
+  } catch (e) {
+    showToast("Could not list running apps: " + String(e), true);
+  }
+  renderAddAppRunning();
+}
+
+// Running apps under the Disable Application input: click a row to add it.
+// Built with textContent: window titles are untrusted text.
+function renderAddAppRunning(message?: string) {
+  const list = document.getElementById("add-app-running")!;
+  list.replaceChildren();
+  const note = (text: string) => {
+    const p = document.createElement("p");
+    p.className = "text-xs text-on-surface-variant text-center py-4";
+    p.textContent = text;
+    list.appendChild(p);
+  };
+  if (message) return note(message);
+  const filter = (document.getElementById("add-app-input") as HTMLInputElement).value.trim().toLowerCase();
+  const apps = addAppRunning.filter(
+    (a) => !filter || a.exe.includes(filter) || a.title.toLowerCase().includes(filter),
+  );
+  if (!apps.length) return note(addAppRunning.length ? "No running app matches" : "No running apps found");
+  const disabled = new Set(config?.disabled_apps ?? []);
+  apps.forEach((app) => {
+    const already = disabled.has(app.exe);
+    const row = document.createElement("button");
+    row.type = "button";
+    row.disabled = already;
+    row.className =
+      "w-full text-left px-3 py-2 flex flex-col gap-0.5 transition-colors " +
+      (already ? "opacity-40 cursor-default" : "hover:bg-white/5");
+    const exe = document.createElement("span");
+    exe.className = "text-sm font-mono text-on-surface";
+    exe.textContent = already ? `${app.exe} · disabled` : app.exe;
+    const title = document.createElement("span");
+    title.className = "text-2xs text-on-surface-variant truncate";
+    title.textContent = app.title;
+    row.append(exe, title);
+    if (!already) {
+      row.addEventListener("click", () => {
+        (document.getElementById("add-app-input") as HTMLInputElement).value = app.exe;
+        void commitAddApp();
+      });
+    }
+    list.appendChild(row);
+  });
 }
 
 function hideAddAppModal() {
@@ -754,6 +817,7 @@ async function init() {
     }
     config.trigger.hold_ms = holdMs;
     config.trigger.deadzone_px = deadzonePx;
+    config.trigger.trigger_type = (document.getElementById("trigger-mode") as HTMLSelectElement).value;
     await saveConfig();
   });
 
@@ -892,6 +956,8 @@ async function init() {
   document.getElementById("add-app-modal")?.addEventListener("click", (e) => {
     if (e.target === document.getElementById("add-app-modal")) hideAddAppModal();
   });
+  document.getElementById("add-app-input")?.addEventListener("input", () => renderAddAppRunning());
+  document.getElementById("trigger-mode")?.addEventListener("change", syncHoldFieldState);
   document.getElementById("add-app-input")?.addEventListener("keydown", (e) => {
     if (e.key === "Enter") void commitAddApp();
     if (e.key === "Escape") hideAddAppModal();

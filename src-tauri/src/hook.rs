@@ -30,6 +30,8 @@ pub enum HookEvent {
     Mouse(MouseEvent),
     ActivationStart { origin: Point },
     ActivationEnd,
+    /// Explicit close request (Esc while the overlay is visible).
+    Dismiss,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -463,6 +465,13 @@ pub(crate) fn decide_mouse_button_event(
     MouseEventDecision::PassThrough
 }
 
+const VK_ESCAPE_CODE: u32 = 0x1B;
+
+/// Esc closes a visible overlay; the key press is swallowed.
+pub(crate) fn is_dismiss_key(overlay_active: bool, vk: u32, is_key_down: bool) -> bool {
+    overlay_active && is_key_down && vk == VK_ESCAPE_CODE
+}
+
 /// While the overlay is visible every button-down is reported to the trigger
 /// loop as an escape (the event itself stays blocked by the caller).
 pub(crate) fn should_forward_button_down(overlay_active: bool, is_down: bool) -> bool {
@@ -584,6 +593,13 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
 
             if !l_down && !r_down {
                 COMBO_CONSUMED.store(false, Ordering::Relaxed);
+            }
+
+            // While the overlay is up every press belongs to it (select or close).
+            // Block it before trigger matching so a repeated trigger press cannot
+            // start a fresh activation right after closing the overlay.
+            if overlay_active && is_down {
+                return LRESULT(1);
             }
 
             match runtime_config.trigger_type {
@@ -725,6 +741,11 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
 
         let vk = kb.vkCode;
 
+        if is_dismiss_key(OVERLAY_ACTIVE.load(Ordering::Relaxed), vk, is_key_down) {
+            send_hook_event(HookEvent::Dismiss);
+            return LRESULT(1);
+        }
+
         if runtime_config.trigger_type == ActivationTriggerType::ModifierMouse {
             if is_key_up
                 && ACTIVATION_ACTIVE.load(Ordering::Relaxed)
@@ -781,6 +802,14 @@ fn is_left_right_combo_end(msg_id: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escape_dismisses_only_while_overlay_visible() {
+        assert!(is_dismiss_key(true, 0x1B, true));
+        assert!(!is_dismiss_key(false, 0x1B, true));
+        assert!(!is_dismiss_key(true, 0x1B, false));
+        assert!(!is_dismiss_key(true, 0x20, true));
+    }
 
     #[test]
     fn button_down_forwarded_only_while_overlay_visible() {

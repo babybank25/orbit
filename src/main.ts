@@ -27,6 +27,7 @@ interface OverlayPayload {
   show_labels: boolean;
   animation_speed: string;
   hover_effects: boolean;
+  toggle_mode?: boolean;
 }
 
 interface OverlayPointerMovePayload {
@@ -52,6 +53,7 @@ type ActionConfig =
 
 interface AppConfig {
   trigger: {
+    trigger_type?: string;
     deadzone_px: number;
   };
   overlay: OverlayConfig;
@@ -158,6 +160,7 @@ function buildPayloadFromConfig(config: AppConfig): OverlayPayload {
     show_labels: config.overlay.show_labels,
     animation_speed: config.overlay.animation_speed ?? "fast",
     hover_effects: config.overlay.hover_effects ?? true,
+    toggle_mode: config.trigger.trigger_type === "toggle",
   };
 }
 
@@ -177,6 +180,11 @@ function applyOverlaySettings(payload: OverlayPayload) {
   root.style.setProperty("--anim-speed", speedMs);
   // --hover-effects: 1 = enabled (disc visible on hover), 0 = disabled
   root.style.setProperty("--hover-effects", payload.hover_effects ? "1" : "0");
+  // Toggle mode closes by clicking, hold mode by releasing.
+  const idleText = document.getElementById("hub-idle-text");
+  if (idleText) {
+    idleText.innerHTML = payload.toggle_mode ? "Click<br/>to close" : "Release<br/>to cancel";
+  }
 }
 
 // Center hub + liquid lens follow the active slot (hover, else backend selection).

@@ -1,11 +1,15 @@
 use super::direction::calculate_direction;
-use super::mouse_event::{MouseEvent, MouseEventKind};
+use super::mouse_event::{MouseButton, MouseEvent, MouseEventKind};
 use crate::config::Direction;
 
 /// Safety net for a release event the hook never delivered: the overlay closes
 /// only after this long without any input, never while the user is active.
 /// (A fixed cap since show closed the overlay under users still holding it.)
 const MAX_OVERLAY_IDLE_MS: u64 = 30_000;
+
+/// Toggle mode: how far beyond the item radius a click still counts as "on the
+/// ring". Farther out nothing is selected and a click closes the overlay.
+const TOGGLE_RING_MARGIN_PX: f64 = 32.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point {
@@ -42,6 +46,9 @@ pub struct TriggerStateMachine {
     hold_ms: u64,
     deadzone_px: f64,
     items: u8,
+    radius_px: f64,
+    /// Toggle mode: press opens, release keeps the overlay, left click executes.
+    toggle_mode: bool,
     active_directions: Vec<Direction>,
 }
 
@@ -52,6 +59,8 @@ impl TriggerStateMachine {
             hold_ms,
             deadzone_px,
             items,
+            radius_px: 0.0,
+            toggle_mode: false,
             active_directions: vec![
                 Direction::Up,
                 Direction::UpRight,
@@ -74,9 +83,10 @@ impl TriggerStateMachine {
         hold_ms: u64,
         deadzone_px: f64,
         items: u8,
-        _radius_px: f64,
+        radius_px: f64,
         active_directions: Vec<Direction>,
     ) {
+        self.radius_px = radius_px;
         self.hold_ms = hold_ms;
         self.deadzone_px = deadzone_px;
         self.items = items;
@@ -99,17 +109,66 @@ impl TriggerStateMachine {
         self.state = TriggerState::Idle;
     }
 
+    pub fn set_toggle_mode(&mut self, toggle_mode: bool) {
+        self.toggle_mode = toggle_mode;
+    }
+
+    /// Explicit close request (Esc): cancels a visible overlay, drops a pending one.
+    pub fn dismiss(&mut self) -> TriggerCommand {
+        let was_visible = matches!(self.state, TriggerState::OverlayVisible { .. });
+        self.state = TriggerState::Idle;
+        if was_visible {
+            TriggerCommand::Cancel
+        } else {
+            TriggerCommand::None
+        }
+    }
+
+    /// `timestamp_ms` is the trigger loop clock.
     pub fn start_activation(&mut self, origin: Point, timestamp_ms: u64) -> TriggerCommand {
         match self.state {
+            TriggerState::Idle if self.toggle_mode => {
+                self.state = TriggerState::OverlayVisible {
+                    origin,
+                    selected: None,
+                    last_activity_ms: timestamp_ms,
+                };
+                TriggerCommand::ShowOverlay { origin }
+            }
             TriggerState::Idle => {
                 self.state = TriggerState::Pending {
                     started_at_ms: timestamp_ms,
                     origin,
                 };
+                TriggerCommand::None
             }
-            TriggerState::Pending { .. } | TriggerState::OverlayVisible { .. } => {}
+            // Pressing the trigger again closes a toggled-open overlay.
+            TriggerState::OverlayVisible { .. } if self.toggle_mode => {
+                self.state = TriggerState::Idle;
+                TriggerCommand::Cancel
+            }
+            TriggerState::Pending { .. } | TriggerState::OverlayVisible { .. } => {
+                TriggerCommand::None
+            }
         }
-        TriggerCommand::None
+    }
+
+    /// Slot under a point, or None in the dead zone (and, in toggle mode,
+    /// outside the ring).
+    fn selection_at(&self, origin: Point, x: i32, y: i32) -> Option<Direction> {
+        let dx = x - origin.x;
+        let dy = y - origin.y;
+        let distance = ((dx.pow(2) + dy.pow(2)) as f64).sqrt();
+        if distance < self.deadzone_px {
+            return None;
+        }
+        if self.toggle_mode && distance > self.radius_px + TOGGLE_RING_MARGIN_PX {
+            return None;
+        }
+        let direction = calculate_direction(dx, dy, self.items);
+        self.active_directions
+            .contains(&direction)
+            .then_some(direction)
     }
 
     pub fn end_activation(&mut self) -> TriggerCommand {
@@ -119,6 +178,7 @@ impl TriggerStateMachine {
                 self.state = TriggerState::Idle;
                 TriggerCommand::None
             }
+            TriggerState::OverlayVisible { .. } if self.toggle_mode => TriggerCommand::None,
             TriggerState::OverlayVisible { selected, .. } => {
                 let cmd = if let Some(direction) = *selected {
                     TriggerCommand::Execute { direction }
@@ -133,42 +193,41 @@ impl TriggerStateMachine {
 
     /// `now_ms` is the trigger loop clock; hook timestamps use another clock.
     pub fn handle_event(&mut self, event: &MouseEvent, now_ms: u64) -> TriggerCommand {
-        match &mut self.state {
-            TriggerState::Idle | TriggerState::Pending { .. } => TriggerCommand::None,
-            TriggerState::OverlayVisible {
-                origin,
-                selected,
-                last_activity_ms,
-            } => match event.kind {
-                // Any click while the overlay is up is an explicit escape.
-                MouseEventKind::ButtonDown(_) => {
-                    self.state = TriggerState::Idle;
-                    TriggerCommand::Cancel
+        let TriggerState::OverlayVisible { origin, selected, .. } = self.state else {
+            return TriggerCommand::None;
+        };
+        match event.kind {
+            // Toggle mode: left click executes the slot under the click; a click in
+            // the center or outside the ring closes.
+            MouseEventKind::ButtonDown(MouseButton::Left) if self.toggle_mode => {
+                let target = self.selection_at(origin, event.x, event.y);
+                self.state = TriggerState::Idle;
+                match target {
+                    Some(direction) => TriggerCommand::Execute { direction },
+                    None => TriggerCommand::Cancel,
                 }
-                MouseEventKind::Move => {
-                    *last_activity_ms = now_ms;
-                    let dx = event.x - origin.x;
-                    let dy = event.y - origin.y;
-                    let distance = ((dx.pow(2) + dy.pow(2)) as f64).sqrt();
-                    let new_selected = if distance < self.deadzone_px {
-                        None
-                    } else {
-                        let direction = calculate_direction(dx, dy, self.items);
-                        self.active_directions
-                            .contains(&direction)
-                            .then_some(direction)
-                    };
-                    if *selected != new_selected {
-                        *selected = new_selected;
-                        TriggerCommand::UpdateSelection {
-                            selected: new_selected,
-                        }
-                    } else {
-                        TriggerCommand::None
+            }
+            // Any other click while the overlay is up is an explicit escape.
+            MouseEventKind::ButtonDown(_) => {
+                self.state = TriggerState::Idle;
+                TriggerCommand::Cancel
+            }
+            MouseEventKind::Move => {
+                let new_selected = self.selection_at(origin, event.x, event.y);
+                self.state = TriggerState::OverlayVisible {
+                    origin,
+                    selected: new_selected,
+                    last_activity_ms: now_ms,
+                };
+                if selected != new_selected {
+                    TriggerCommand::UpdateSelection {
+                        selected: new_selected,
                     }
+                } else {
+                    TriggerCommand::None
                 }
-                _ => TriggerCommand::None,
-            },
+            }
+            _ => TriggerCommand::None,
         }
     }
 
@@ -381,6 +440,132 @@ mod tests {
         sm.start_activation(Point { x: 10, y: 20 }, 40);
         assert_eq!(sm.handle_event(&button_down(), 50), TriggerCommand::None);
         assert!(matches!(sm.state(), TriggerState::Pending { .. }));
+    }
+
+    fn toggle_sm() -> TriggerStateMachine {
+        let mut sm = TriggerStateMachine::new(180, 24.0, 8);
+        sm.update_config(180, 24.0, 8, 96.0, all_directions());
+        sm.set_toggle_mode(true);
+        sm
+    }
+
+    fn click_at(button: crate::input::MouseButton, x: i32, y: i32) -> MouseEvent {
+        MouseEvent {
+            kind: MouseEventKind::ButtonDown(button),
+            x,
+            y,
+            timestamp_ms: 5,
+            injected: false,
+        }
+    }
+
+    #[test]
+    fn toggle_press_shows_overlay_immediately() {
+        let mut sm = toggle_sm();
+        let origin = Point { x: 500, y: 500 };
+        assert_eq!(sm.start_activation(origin, 40), TriggerCommand::ShowOverlay { origin });
+        assert!(matches!(sm.state(), TriggerState::OverlayVisible { .. }));
+    }
+
+    #[test]
+    fn toggle_release_keeps_overlay_open() {
+        let mut sm = toggle_sm();
+        sm.start_activation(Point { x: 500, y: 500 }, 40);
+        let _ = sm.handle_event(&move_to(500, 400), 60);
+        assert_eq!(sm.end_activation(), TriggerCommand::None);
+        assert!(matches!(sm.state(), TriggerState::OverlayVisible { .. }));
+    }
+
+    #[test]
+    fn toggle_left_click_on_slot_executes_it() {
+        let mut sm = toggle_sm();
+        sm.start_activation(Point { x: 500, y: 500 }, 40);
+        sm.end_activation();
+        assert_eq!(
+            sm.handle_event(&click_at(crate::input::MouseButton::Left, 500, 404), 90),
+            TriggerCommand::Execute { direction: Direction::Up }
+        );
+        assert_eq!(*sm.state(), TriggerState::Idle);
+    }
+
+    #[test]
+    fn toggle_left_click_in_center_closes() {
+        let mut sm = toggle_sm();
+        sm.start_activation(Point { x: 500, y: 500 }, 40);
+        sm.end_activation();
+        assert_eq!(
+            sm.handle_event(&click_at(crate::input::MouseButton::Left, 505, 495), 90),
+            TriggerCommand::Cancel
+        );
+        assert_eq!(*sm.state(), TriggerState::Idle);
+    }
+
+    #[test]
+    fn toggle_left_click_outside_ring_closes() {
+        let mut sm = toggle_sm();
+        sm.start_activation(Point { x: 500, y: 500 }, 40);
+        sm.end_activation();
+        // radius 96 + 32 margin = 128: 140 px up is outside the ring.
+        assert_eq!(
+            sm.handle_event(&click_at(crate::input::MouseButton::Left, 500, 360), 90),
+            TriggerCommand::Cancel
+        );
+    }
+
+    #[test]
+    fn toggle_move_outside_ring_clears_selection() {
+        let mut sm = toggle_sm();
+        sm.start_activation(Point { x: 500, y: 500 }, 40);
+        assert_eq!(
+            sm.handle_event(&move_to(500, 404), 60),
+            TriggerCommand::UpdateSelection { selected: Some(Direction::Up) }
+        );
+        assert_eq!(
+            sm.handle_event(&move_to(500, 360), 70),
+            TriggerCommand::UpdateSelection { selected: None }
+        );
+    }
+
+    #[test]
+    fn toggle_right_click_closes() {
+        let mut sm = toggle_sm();
+        sm.start_activation(Point { x: 500, y: 500 }, 40);
+        sm.end_activation();
+        assert_eq!(
+            sm.handle_event(&click_at(crate::input::MouseButton::Right, 500, 404), 90),
+            TriggerCommand::Cancel
+        );
+    }
+
+    #[test]
+    fn toggle_trigger_again_closes() {
+        let mut sm = toggle_sm();
+        sm.start_activation(Point { x: 500, y: 500 }, 40);
+        sm.end_activation();
+        assert_eq!(sm.start_activation(Point { x: 510, y: 510 }, 90), TriggerCommand::Cancel);
+        assert_eq!(*sm.state(), TriggerState::Idle);
+    }
+
+    #[test]
+    fn dismiss_closes_visible_overlay_in_any_mode() {
+        let mut sm = TriggerStateMachine::new(180, 24.0, 8);
+        sm.start_activation(Point { x: 10, y: 20 }, 40);
+        let _ = sm.tick(220);
+        assert_eq!(sm.dismiss(), TriggerCommand::Cancel);
+        assert_eq!(*sm.state(), TriggerState::Idle);
+        assert_eq!(sm.dismiss(), TriggerCommand::None);
+    }
+
+    #[test]
+    fn hold_mode_far_flick_still_selects() {
+        let mut sm = TriggerStateMachine::new(180, 24.0, 8);
+        sm.update_config(180, 24.0, 8, 96.0, all_directions());
+        sm.start_activation(Point { x: 500, y: 500 }, 40);
+        let _ = sm.tick(220);
+        assert_eq!(
+            sm.handle_event(&move_to(500, 100), 230),
+            TriggerCommand::UpdateSelection { selected: Some(Direction::Up) }
+        );
     }
 
     use proptest::prelude::*;

@@ -42,6 +42,22 @@ pub struct OverlayPayload {
     pub show_labels: bool,
     pub animation_speed: String,
     pub hover_effects: bool,
+    /// Toggle mode: the hub says "Click to close" instead of "Release to cancel".
+    pub toggle_mode: bool,
+}
+
+fn overlay_payload(config: &AppConfig, selected: Option<Direction>) -> OverlayPayload {
+    OverlayPayload {
+        items: config.overlay.items,
+        selected,
+        action_items: build_action_items(config),
+        deadzone_px: config.trigger.deadzone_px,
+        radius_px: config.overlay.radius_px,
+        show_labels: config.overlay.show_labels,
+        animation_speed: config.overlay.animation_speed.clone(),
+        hover_effects: config.overlay.hover_effects,
+        toggle_mode: config.trigger.trigger_type == crate::config::TriggerType::Toggle,
+    }
 }
 
 fn direction_to_icon(action: &ActionConfig) -> String {
@@ -283,16 +299,7 @@ pub fn show_overlay(window: &WebviewWindow, origin: Point, config: &AppConfig) {
         append_runtime_trace(&format!("overlay.show.position.err {}", e));
     }
 
-    let payload = OverlayPayload {
-        items: config.overlay.items,
-        selected: None,
-        action_items: build_action_items(config),
-        deadzone_px: config.trigger.deadzone_px,
-        radius_px: config.overlay.radius_px,
-        show_labels: config.overlay.show_labels,
-        animation_speed: config.overlay.animation_speed.clone(),
-        hover_effects: config.overlay.hover_effects,
-    };
+    let payload = overlay_payload(config, None);
     if let Err(e) = window.show() {
         error!("Failed to show overlay: {}", e);
         append_runtime_trace(&format!("overlay.show.err {}", e));
@@ -325,30 +332,12 @@ pub fn update_overlay_selection(
     config: &AppConfig,
     selected: Option<Direction>,
 ) {
-    let payload = OverlayPayload {
-        items: config.overlay.items,
-        selected,
-        action_items: build_action_items(config),
-        deadzone_px: config.trigger.deadzone_px,
-        radius_px: config.overlay.radius_px,
-        show_labels: config.overlay.show_labels,
-        animation_speed: config.overlay.animation_speed.clone(),
-        hover_effects: config.overlay.hover_effects,
-    };
+    let payload = overlay_payload(config, selected);
     apply_overlay_payload(window, "overlay.selection.payload", "update", payload);
 }
 
 pub fn reload_overlay_config<R: tauri::Runtime>(window: &WebviewWindow<R>, config: &AppConfig) {
-    let payload = OverlayPayload {
-        items: config.overlay.items,
-        selected: None,
-        action_items: build_action_items(config),
-        deadzone_px: config.trigger.deadzone_px,
-        radius_px: config.overlay.radius_px,
-        show_labels: config.overlay.show_labels,
-        animation_speed: config.overlay.animation_speed.clone(),
-        hover_effects: config.overlay.hover_effects,
-    };
+    let payload = overlay_payload(config, None);
     apply_overlay_payload(window, "overlay.reload.payload", "reload", payload);
 }
 
@@ -388,6 +377,14 @@ pub fn hide_overlay(window: &WebviewWindow) {
 mod tests {
     use super::*;
     use crate::config::defaults::default_config;
+
+    #[test]
+    fn payload_reports_toggle_mode() {
+        let mut config = default_config();
+        assert!(!overlay_payload(&config, None).toggle_mode);
+        config.trigger.trigger_type = crate::config::TriggerType::Toggle;
+        assert!(overlay_payload(&config, None).toggle_mode);
+    }
 
     fn url(v: &str) -> ActionConfig {
         ActionConfig::OpenUrl { label: "x".into(), value: v.into() }

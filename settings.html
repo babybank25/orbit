@@ -294,7 +294,15 @@ tailwind.config = {
           <!-- Trigger settings -->
           <div class="glass rounded-xl p-5 mt-4">
             <h3 class="text-sm font-semibold text-on-surface mb-4">Trigger Settings</h3>
-            <div class="grid grid-cols-2 gap-4">
+            <div class="grid grid-cols-3 gap-4">
+              <div>
+                <label class="block text-2xs text-on-surface-variant mb-1.5 uppercase tracking-wider">Mode</label>
+                <select id="trigger-mode"
+                  class="w-full bg-surface-container border border-white/10 rounded px-3 py-2 text-sm text-on-surface focus:outline-none focus:border-primary/50 focus:ring-1 focus:ring-primary/30">
+                  <option value="hold_to_open">Hold — release to run</option>
+                  <option value="toggle">Toggle — click to run</option>
+                </select>
+              </div>
               <div>
                 <label class="block text-2xs text-on-surface-variant mb-1.5 uppercase tracking-wider">Hold Duration (ms)</label>
                 <input id="hold-ms" type="number" min="50" max="2000" 
@@ -623,6 +631,10 @@ tailwind.config = {
         <input id="add-app-input" type="text" placeholder="e.g. valorant.exe"
           class="w-full bg-surface-container border border-white/10 rounded px-3 py-2 text-sm text-on-surface font-mono placeholder-on-surface-variant/40 focus:outline-none focus:border-primary/50 focus:ring-1 focus:ring-primary/30"/>
         <p class="text-2xs text-on-surface-variant/60 mt-1">Must end with <span class="font-mono">.exe</span> — press Enter to confirm</p>
+      </div>
+      <div>
+        <label class="block text-2xs text-on-surface-variant mb-1.5 uppercase tracking-wider">Running apps</label>
+        <div id="add-app-running" class="max-h-48 overflow-y-auto rounded border border-white/10 divide-y divide-white/5"></div>
       </div>
     </div>
     <div class="flex justify-end gap-2 mt-5">
