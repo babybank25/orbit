@@ -2,6 +2,7 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { validateActionValue } from "./actionValueValidation";
 import { validateShortcut } from "./shortcutValidation";
+import { enhanceSelects } from "./iosSelect";
 import { humanizeShortcut, normalizeShortcut, shortcutFromKeyboardEvent } from "./shortcutUtils";
 
 interface TriggerConfig { trigger_type: string; hold_ms: number; deadzone_px: number; }
@@ -782,6 +783,7 @@ async function commitAddApp() {
 
 // ── URL / value validator for action modal ──────────────────────────────────
 async function init() {
+  enhanceSelects();
   try {
     config = await invoke<AppConfig>("get_config");
     renderGrid();

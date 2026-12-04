@@ -174,6 +174,45 @@ tailwind.config = {
   :root { color-scheme: dark; }
   select option { background-color: #1C1D22; color: #F2F2F7; }
 
+  /* iOS pop-up buttons + glass menus (src/iosSelect.ts drives the hidden <select>). */
+  select.ios-select-native { display: none !important; }
+  .ios-select {
+    display: inline-flex; align-items: center; justify-content: space-between; gap: 10px;
+    min-height: 34px; padding: 6px 10px 6px 12px;
+    font-size: 13px; color: #F2F2F7; text-align: left;
+    background: rgba(255,255,255,0.06);
+    border: 1px solid rgba(255,255,255,0.14); border-radius: 10px;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.06);
+    transition: background-color .15s ease, border-color .15s ease, box-shadow .15s ease;
+  }
+  .ios-select:hover:not(:disabled) { background: rgba(255,255,255,0.09); }
+  .ios-select:focus-visible, .ios-select.open {
+    outline: none; border-color: rgba(217,190,140,0.65); box-shadow: 0 0 0 2px rgba(217,190,140,0.35);
+  }
+  .ios-select:disabled { opacity: .45; cursor: default; }
+  .ios-select-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ios-select svg { width: 12px; height: 12px; flex: none; }
+  .ios-select path { fill: none; stroke: #D9BE8C; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+  .ios-menu {
+    position: fixed; z-index: 100; padding: 5px; max-height: 320px; overflow-y: auto;
+    background: rgba(36,37,43,0.86);
+    backdrop-filter: blur(28px) saturate(180%); -webkit-backdrop-filter: blur(28px) saturate(180%);
+    border: 0.5px solid rgba(255,255,255,0.16); border-radius: 14px;
+    box-shadow: 0 18px 50px rgba(0,0,0,0.45), 0 2px 8px rgba(0,0,0,0.25), inset 0 1px 0 rgba(255,255,255,0.08);
+    opacity: 0; transform: scale(.94); transition: opacity .14s ease, transform .18s cubic-bezier(.2,.9,.3,1.2);
+  }
+  .ios-menu.open { opacity: 1; transform: scale(1); }
+  .ios-menu-item {
+    display: flex; align-items: center; gap: 6px; width: 100%;
+    padding: 7px 12px 7px 6px; border-radius: 9px;
+    font-size: 13px; color: #F2F2F7; text-align: left; white-space: nowrap;
+  }
+  .ios-menu-item:hover:not(:disabled), .ios-menu-item:focus-visible { outline: none; background: rgba(217,190,140,0.16); }
+  .ios-menu-item:disabled { opacity: .4; }
+  .ios-menu-check { width: 16px; height: 16px; display: grid; place-items: center; flex: none; }
+  .ios-menu-check svg { width: 12px; height: 12px; }
+  .ios-menu-check path { fill: none; stroke: #D9BE8C; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
   /* Custom scrollbar */
   ::-webkit-scrollbar { width: 4px; }
   ::-webkit-scrollbar-track { background: transparent; }
