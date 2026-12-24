@@ -2,6 +2,7 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { validateActionValue } from "./actionValueValidation";
 import { validateShortcut } from "./shortcutValidation";
+import { escapeHtml } from "./htmlEscape";
 import { enhanceSelects } from "./iosSelect";
 import { humanizeShortcut, normalizeShortcut, shortcutFromKeyboardEvent } from "./shortcutUtils";
 
@@ -97,7 +98,7 @@ const TYPE_ICON: Record<string, string> = {
 const VALUE_HINT: Record<string, string> = {
   open_url: "https://example.com",
   open_app: "notepad.exe",
-  open_folder: "C:\\Users\\%USERNAME%\\Downloads",
+  open_folder: "%USERPROFILE%\\Downloads",
   hotkey: "ctrl+c",
   paste_text: "your text here",
 };
@@ -207,7 +208,7 @@ function renderGrid() {
         : `<span class="material-symbols-outlined text-xl text-primary" style="font-variation-settings:'FILL' 0,'wght' 200">${icon}</span>`;
       cell.innerHTML = `
         ${glyph}
-        <p class="text-2xs font-semibold text-primary truncate w-full px-1">${action.label}</p>
+        <p class="text-2xs font-semibold text-primary truncate w-full px-1">${escapeHtml(action.label)}</p>
         <p class="text-2xs text-on-surface-variant">${DIR_LABEL[dir] ?? dir}</p>
       `;
     } else {
@@ -293,7 +294,7 @@ function renderDisabledApps() {
     row.innerHTML = `
       <div class="col-span-7 flex items-center gap-2">
         <span class="material-symbols-outlined text-lg text-error/70" style="font-variation-settings:'FILL' 0,'wght' 200">block</span>
-        <span class="text-sm font-mono text-on-surface">${app}</span>
+        <span class="text-sm font-mono text-on-surface">${escapeHtml(app)}</span>
       </div>
       <div class="col-span-3">
         <span class="text-xs text-on-surface-variant/60">Disabled</span>
@@ -465,9 +466,9 @@ function renderProfiles() {
       <div class="min-w-0 pr-3">
         <div class="flex items-center gap-2">
           <span class="material-symbols-outlined text-lg text-primary" style="font-variation-settings:'FILL' 0,'wght' 200">apps</span>
-          <span class="text-sm font-semibold text-on-surface truncate">${p.name || "Untitled"}</span>
+          <span class="text-sm font-semibold text-on-surface truncate">${escapeHtml(p.name || "Untitled")}</span>
         </div>
-        <p class="text-2xs text-on-surface-variant mt-0.5 font-mono truncate">${apps} · ${actionCount} actions</p>
+        <p class="text-2xs text-on-surface-variant mt-0.5 font-mono truncate">${escapeHtml(apps)} · ${actionCount} actions</p>
       </div>
       <div class="flex items-center gap-1 shrink-0">
         <button data-edit="${i}" class="btn-edit-profile text-xs text-on-surface-variant hover:text-primary border border-transparent hover:border-primary/30 px-2 py-1 rounded">Edit</button>
@@ -593,8 +594,8 @@ function renderPickerList() {
     row.innerHTML = `
       <span class="material-symbols-outlined text-lg ${selected ? "text-primary" : "text-on-surface-variant/40"}" style="font-variation-settings:'FILL' 0,'wght' 200">${selected ? "check_circle" : "radio_button_unchecked"}</span>
       <span class="min-w-0 flex-1">
-        <span class="block text-sm text-on-surface truncate">${a.title || a.exe}</span>
-        <span class="block text-2xs text-on-surface-variant font-mono truncate">${a.exe}</span>
+        <span class="block text-sm text-on-surface truncate">${escapeHtml(a.title || a.exe)}</span>
+        <span class="block text-2xs text-on-surface-variant font-mono truncate">${escapeHtml(a.exe)}</span>
       </span>`;
     row.addEventListener("click", () => {
       if (pickerSelected.has(a.exe)) pickerSelected.delete(a.exe);

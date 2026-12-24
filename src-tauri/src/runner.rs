@@ -141,6 +141,32 @@ fn parse_modifier(token: &str) -> Result<enigo::Key, String> {
     }
 }
 
+/// Expand `%NAME%` environment references so configs stay portable between
+/// machines. Unknown names are left as typed.
+fn expand_env_vars(value: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
+    let mut expanded = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(start) = rest.find('%') {
+        expanded.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let resolved = after
+            .find('%')
+            .and_then(|end| lookup(&after[..end]).map(|found| (found, end)));
+        match resolved {
+            Some((found, end)) => {
+                expanded.push_str(&found);
+                rest = &after[end + 1..];
+            }
+            None => {
+                expanded.push('%');
+                rest = after;
+            }
+        }
+    }
+    expanded.push_str(rest);
+    expanded
+}
+
 fn run_open_target(value: &str) -> Result<(), String> {
     open::that(value).map_err(|e| format!("Open failed for {}: {}", value, e))
 }
@@ -208,9 +234,11 @@ fn run_paste_text(value: &str) -> Result<(), String> {
 
 pub fn execute_action(action: &ActionConfig) {
     let result = match action {
-        ActionConfig::OpenUrl { value, .. }
-        | ActionConfig::OpenApp { value, .. }
-        | ActionConfig::OpenFolder { value, .. } => run_open_target(value),
+        // URLs are opened verbatim: `%` there is percent-encoding.
+        ActionConfig::OpenUrl { value, .. } => run_open_target(value),
+        ActionConfig::OpenApp { value, .. } | ActionConfig::OpenFolder { value, .. } => {
+            run_open_target(&expand_env_vars(value, |name| std::env::var(name).ok()))
+        }
         ActionConfig::Hotkey { value, .. } => {
             info!("Executing hotkey: {}", value);
             #[cfg(target_os = "windows")]
@@ -250,6 +278,19 @@ mod tests {
 
         assert_eq!(parsed.modifiers, vec!["ctrl", "shift"]);
         assert_eq!(parsed.key, "p");
+    }
+
+    #[test]
+    fn expands_known_env_vars_and_keeps_the_rest() {
+        let lookup = |name: &str| (name == "USERPROFILE").then(|| "C:\\Users\\me".to_string());
+
+        assert_eq!(
+            expand_env_vars("%USERPROFILE%\\Downloads", lookup),
+            "C:\\Users\\me\\Downloads"
+        );
+        assert_eq!(expand_env_vars("100% %USERPROFILE%", lookup), "100% C:\\Users\\me");
+        assert_eq!(expand_env_vars("%NOPE%\\x", lookup), "%NOPE%\\x");
+        assert_eq!(expand_env_vars("notepad.exe", lookup), "notepad.exe");
     }
 
     #[test]

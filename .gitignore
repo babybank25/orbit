@@ -1,46 +1,38 @@
-# Logs
-logs
+# Dependencies and build output
+node_modules/
+dist/
+target/
+src-tauri/gen/
+.tmp/
+
+# Logs and local overrides
 *.log
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-pnpm-debug.log*
-lerna-debug.log*
-
-node_modules
-dist
-dist-ssr
-.tmp
 *.local
-.cargo-target
+.env
+.env.*
+!.env.example
 
-# Editor directories and files
-.vscode/*
-!.vscode/extensions.json
-.idea
-.DS_Store
+# Editor and OS files
+.vscode/
+.idea/
+.vs/
 *.suo
-*.ntvs*
-*.njsproj
-*.sln
 *.sw?
+.DS_Store
+Thumbs.db
+nul
 
-# Rust / Cargo
-src-tauri/target/
+# Local Cargo overrides
 .cargo/
 
-# AI agent / metadata
+# AI assistant / code-index state (machine-specific)
+.agents/
 .claude/
 .codebase-memory/
+.codegraph/
+.codex/
+.kiro/
+.serena/
 .token-pilot/
 .token-pilot-fingerprint.json
-
-# Project specs / Kiro
-.kiro/
-
-# Runtime artifacts
 runs/
-
-# Windows nonsense
-nul
-Thumbs.db

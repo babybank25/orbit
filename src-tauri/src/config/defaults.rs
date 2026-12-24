@@ -59,11 +59,7 @@ pub fn default_config() -> AppConfig {
             hover_effects: true,
         },
         actions,
-        disabled_apps: vec![
-            "valorant.exe".to_string(),
-            "cs2.exe".to_string(),
-            "blender.exe".to_string(),
-        ],
+        disabled_apps: vec!["valorant.exe".to_string(), "cs2.exe".to_string()],
         profiles: Vec::new(),
     }
 }
