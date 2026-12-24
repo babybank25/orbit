@@ -13,10 +13,10 @@ tailwind.config = {
   theme: {
     extend: {
       colors: {
-        "primary": "#D9BE8C",
-        "on-primary": "#1C1C1E",
-        "primary-container": "rgba(217,190,140,0.18)",
-        "on-primary-container": "#F4EAD7",
+        "primary": "#409CFF",
+        "on-primary": "#FFFFFF",
+        "primary-container": "#0071E3",
+        "on-primary-container": "#FFFFFF",
         "secondary": "#8E8E93",
         "secondary-container": "rgba(255,255,255,0.08)",
         "surface": "rgba(18,19,24,0.22)",
@@ -33,7 +33,7 @@ tailwind.config = {
         "error": "#FF453A",
         "background": "rgba(18,19,24,0.22)",
         "on-background": "#F2F2F7",
-        "inverse-primary": "#D9BE8C",
+        "inverse-primary": "#0071E3",
         "tertiary": "#AEAEB2",
         "success": "#30D158",
       },
@@ -104,11 +104,20 @@ tailwind.config = {
   .list-row:last-child { border-bottom: none; }
   .nav-item { transition: all 0.15s ease; }
   .nav-item:hover { background-color: rgba(255,255,255,0.05); }
-  .nav-item.active { background-color: rgba(217,190,140,0.14); }
+  .nav-item.active { background-color: rgba(64,156,255,0.16); }
   .thin { font-variation-settings: 'FILL' 0, 'wght' 200; }
   .direction-card { transition: all 0.15s ease; }
-  .direction-card:hover { border-color: rgba(217,190,140,0.5) !important; }
-  .direction-card.configured { border-color: rgba(217,190,140,0.55) !important; }
+  /* --tint comes from src/spectrum.css, one hue per direction. */
+  .direction-card:hover { border-color: rgba(255,255,255,0.34) !important; }
+  .direction-card.configured {
+    background-color: color-mix(in srgb, var(--tint) 9%, transparent);
+    border-color: color-mix(in srgb, var(--tint) 42%, transparent) !important;
+  }
+  .direction-card.configured:hover {
+    background-color: color-mix(in srgb, var(--tint) 14%, transparent);
+    border-color: color-mix(in srgb, var(--tint) 70%, transparent) !important;
+  }
+  .direction-card.configured .material-symbols-outlined { color: var(--tint); }
 
   input:not([type="checkbox"]):not([type="file"]), select {
     background-color: rgba(255,255,255,0.06) !important;
@@ -117,24 +126,21 @@ tailwind.config = {
   }
   input:not([type="checkbox"]):not([type="file"]):focus, select:focus {
     outline: none;
-    border-color: rgba(217,190,140,0.65) !important;
-    box-shadow: 0 0 0 2px rgba(217,190,140,0.45);
+    border-color: rgba(64,156,255,0.65) !important;
+    box-shadow: 0 0 0 2px rgba(64,156,255,0.45);
   }
-  /* Brushed champagne: one metallic accent on graphite (quiet-luxury palette). */
+  /* Primary buttons: flat iOS blue, dark enough for small white text. */
   button.bg-primary-container {
-    background: linear-gradient(180deg, #EBD9B4 0%, #D6BB88 55%, #C4A46E 100%);
-    color: #1F1B14;
-    border: 1px solid rgba(255,238,206,0.55);
+    background: #0071E3;
+    color: #FFFFFF;
     border-radius: 10px;
-    box-shadow: inset 0 1px 0 rgba(255,255,255,0.55), inset 0 -1px 0 rgba(120,90,40,0.25), 0 6px 18px rgba(196,164,110,0.22);
-    text-shadow: 0 1px 0 rgba(255,255,255,0.35);
-    transition: filter .15s ease, transform .15s ease, box-shadow .15s ease;
+    transition: background-color .15s ease;
   }
-  button.bg-primary-container:hover { filter: brightness(1.06); opacity: 1; box-shadow: inset 0 1px 0 rgba(255,255,255,0.6), inset 0 -1px 0 rgba(120,90,40,0.25), 0 8px 22px rgba(196,164,110,0.30); }
-  button.bg-primary-container:active { transform: translateY(0.5px); filter: brightness(0.96); }
+  button.bg-primary-container:hover { background: #0A7DF0; opacity: 1; }
+  button.bg-primary-container:active { background: #0062C4; }
   button.bg-primary-container .material-symbols-outlined { color: inherit; }
 
-  /* Secondary buttons: frosted pill with a hairline, champagne on hover. */
+  /* Secondary buttons: frosted pill with a hairline. */
   main button.border, .glass button.border:not(.traffic) {
     background-color: rgba(255,255,255,0.05);
     border-color: rgba(255,255,255,0.12);
@@ -143,8 +149,8 @@ tailwind.config = {
   }
   main button.border:hover, .glass button.border:not(.traffic):hover {
     background-color: rgba(255,255,255,0.09);
-    border-color: rgba(217,190,140,0.45);
-    color: #F4EAD7;
+    border-color: rgba(255,255,255,0.24);
+    color: #FFFFFF;
   }
 
   /* Window controls (macOS traffic lights). Muted at rest = calmer chrome. */
@@ -187,12 +193,12 @@ tailwind.config = {
   }
   .ios-select:hover:not(:disabled) { background: rgba(255,255,255,0.09); }
   .ios-select:focus-visible, .ios-select.open {
-    outline: none; border-color: rgba(217,190,140,0.65); box-shadow: 0 0 0 2px rgba(217,190,140,0.35);
+    outline: none; border-color: rgba(64,156,255,0.65); box-shadow: 0 0 0 2px rgba(64,156,255,0.35);
   }
   .ios-select:disabled { opacity: .45; cursor: default; }
   .ios-select-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .ios-select svg { width: 12px; height: 12px; flex: none; }
-  .ios-select path { fill: none; stroke: #D9BE8C; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+  .ios-select path { fill: none; stroke: #409CFF; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
   .ios-menu {
     position: fixed; z-index: 100; padding: 5px; max-height: 320px; overflow-y: auto;
     background: rgba(36,37,43,0.86);
@@ -207,11 +213,11 @@ tailwind.config = {
     padding: 7px 12px 7px 6px; border-radius: 9px;
     font-size: 13px; color: #F2F2F7; text-align: left; white-space: nowrap;
   }
-  .ios-menu-item:hover:not(:disabled), .ios-menu-item:focus-visible { outline: none; background: rgba(217,190,140,0.16); }
+  .ios-menu-item:hover:not(:disabled), .ios-menu-item:focus-visible { outline: none; background: rgba(64,156,255,0.16); }
   .ios-menu-item:disabled { opacity: .4; }
   .ios-menu-check { width: 16px; height: 16px; display: grid; place-items: center; flex: none; }
   .ios-menu-check svg { width: 12px; height: 12px; }
-  .ios-menu-check path { fill: none; stroke: #D9BE8C; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .ios-menu-check path { fill: none; stroke: #409CFF; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
   /* Custom scrollbar */
   ::-webkit-scrollbar { width: 4px; }
@@ -219,6 +225,7 @@ tailwind.config = {
   ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.18); border-radius: 99px; }
   ::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.30); }
 </style>
+<link href="/src/spectrum.css" rel="stylesheet"/>
 <script type="module" src="/src/settings.ts" defer></script>
 </head>
 <body class="text-on-surface font-sans min-h-screen flex flex-col overflow-hidden select-none" style="height:100vh;">
@@ -261,7 +268,7 @@ tailwind.config = {
         <span class="text-sm">Dashboard</span>
       </a>
       <a class="nav-item active flex items-center gap-3 px-3 py-2 rounded text-primary cursor-pointer" data-page="actions">
-        <span class="material-symbols-outlined text-[20px] thin text-primary">bolt</span>
+        <span class="material-symbols-outlined text-[20px] thin">bolt</span>
         <span class="text-sm font-medium">Actions</span>
       </a>
       <a class="nav-item flex items-center gap-3 px-3 py-2 rounded text-on-surface-variant cursor-pointer" data-page="profiles">
@@ -310,7 +317,7 @@ tailwind.config = {
             Import
           </button>
           <input type="file" id="import-file-input" accept="application/json,.json" class="hidden" />
-          <button id="btn-save" class="flex items-center gap-1.5 px-4 py-1.5 rounded text-xs font-semibold bg-primary-container text-on-primary-container hover:opacity-90 transition-opacity shadow-[0_0_15px_rgba(217,190,140,0.25)]">
+          <button id="btn-save" class="flex items-center gap-1.5 px-4 py-1.5 rounded text-xs font-semibold bg-primary-container text-on-primary-container hover:opacity-90 transition-opacity">
             <span class="material-symbols-outlined text-base thin">save</span>
             Save
           </button>
@@ -364,7 +371,7 @@ tailwind.config = {
             <span class="material-symbols-outlined text-base thin">add</span>
             Add Profile
           </button>
-          <button id="btn-add-app" class="flex items-center gap-1.5 px-4 py-1.5 rounded text-xs font-semibold bg-primary-container text-on-primary-container hover:opacity-90 transition-opacity shadow-[0_0_15px_rgba(217,190,140,0.25)]">
+          <button id="btn-add-app" class="flex items-center gap-1.5 px-4 py-1.5 rounded text-xs font-semibold bg-primary-container text-on-primary-container hover:opacity-90 transition-opacity">
             <span class="material-symbols-outlined text-base thin">add</span>
             Add Executable
           </button>
@@ -519,7 +526,7 @@ tailwind.config = {
 
           <!-- Status banner -->
           <div class="glass rounded-xl p-5 flex items-center gap-4">
-            <span class="material-symbols-outlined text-5xl text-primary/40 thin">orbit</span>
+            <span class="material-symbols-outlined text-5xl text-on-surface-variant thin">orbit</span>
             <div>
               <h3 class="text-base font-semibold text-on-surface">Orbit is running</h3>
               <p class="text-sm text-on-surface-variant mt-1">
@@ -536,19 +543,19 @@ tailwind.config = {
           <div class="grid grid-cols-2 gap-3">
             <div class="glass rounded-xl p-4">
               <p class="text-2xs text-on-surface-variant uppercase tracking-wider mb-1">Actions configured</p>
-              <p id="dashboard-action-count" class="text-2xl font-bold text-primary">—</p>
+              <p id="dashboard-action-count" class="text-2xl font-bold text-on-surface">—</p>
             </div>
             <div class="glass rounded-xl p-4">
               <p class="text-2xs text-on-surface-variant uppercase tracking-wider mb-1">Overlay directions</p>
-              <p id="dashboard-overlay-items" class="text-2xl font-bold text-primary">—</p>
+              <p id="dashboard-overlay-items" class="text-2xl font-bold text-on-surface">—</p>
             </div>
             <div class="glass rounded-xl p-4">
               <p class="text-2xs text-on-surface-variant uppercase tracking-wider mb-1">Orbit radius</p>
-              <p id="dashboard-radius-px" class="text-2xl font-bold text-primary">—</p>
+              <p id="dashboard-radius-px" class="text-2xl font-bold text-on-surface">—</p>
             </div>
             <div class="glass rounded-xl p-4">
               <p class="text-2xs text-on-surface-variant uppercase tracking-wider mb-1">Labels</p>
-              <p id="dashboard-show-labels" class="text-2xl font-bold text-primary">—</p>
+              <p id="dashboard-show-labels" class="text-2xl font-bold text-on-surface">—</p>
             </div>
           </div>
 

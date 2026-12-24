@@ -1,5 +1,38 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
-  <circle cx="12" cy="12" r="7.5" stroke="#D9BE8C" stroke-width="1.6"/>
-  <circle cx="17.3" cy="6.7" r="2.7" fill="#E8D3A9" stroke="#1C1C1E" stroke-width="1"/>
-  <circle cx="12" cy="12" r="2.7" fill="#D9BE8C"/>
+  <g stroke-width="1.7">
+    <path d="M12.00 4.50A7.5 7.5 0 0 1 13.96 4.76" stroke="#FF7188"/>
+    <path d="M13.46 4.64A7.5 7.5 0 0 1 15.34 5.28" stroke="#FF7C83"/>
+    <path d="M14.87 5.07A7.5 7.5 0 0 1 16.59 6.06" stroke="#FF877F"/>
+    <path d="M16.17 5.76A7.5 7.5 0 0 1 17.65 7.07" stroke="#FF927A"/>
+    <path d="M17.30 6.70A7.5 7.5 0 0 1 18.51 8.27" stroke="#FBA276"/>
+    <path d="M18.24 7.83A7.5 7.5 0 0 1 19.11 9.61" stroke="#F2B773"/>
+    <path d="M18.93 9.13A7.5 7.5 0 0 1 19.44 11.05" stroke="#EACC6F"/>
+    <path d="M19.36 10.54A7.5 7.5 0 0 1 19.48 12.52" stroke="#E1E16C"/>
+    <path d="M19.50 12.00A7.5 7.5 0 0 1 19.24 13.96" stroke="#CFEA6F"/>
+    <path d="M19.36 13.46A7.5 7.5 0 0 1 18.72 15.34" stroke="#B4E778"/>
+    <path d="M18.93 14.87A7.5 7.5 0 0 1 17.94 16.59" stroke="#98E481"/>
+    <path d="M18.24 16.17A7.5 7.5 0 0 1 16.93 17.65" stroke="#7DE18A"/>
+    <path d="M17.30 17.30A7.5 7.5 0 0 1 15.73 18.51" stroke="#6DE099"/>
+    <path d="M16.17 18.24A7.5 7.5 0 0 1 14.39 19.11" stroke="#6ADFAD"/>
+    <path d="M14.87 18.93A7.5 7.5 0 0 1 12.95 19.44" stroke="#67DEC2"/>
+    <path d="M13.46 19.36A7.5 7.5 0 0 1 11.48 19.48" stroke="#64DDD6"/>
+    <path d="M12.00 19.50A7.5 7.5 0 0 1 10.04 19.24" stroke="#62D6E4"/>
+    <path d="M10.54 19.36A7.5 7.5 0 0 1 8.66 18.72" stroke="#63CAEC"/>
+    <path d="M9.13 18.93A7.5 7.5 0 0 1 7.41 17.94" stroke="#63BEF3"/>
+    <path d="M7.83 18.24A7.5 7.5 0 0 1 6.35 16.93" stroke="#64B2FB"/>
+    <path d="M6.70 17.30A7.5 7.5 0 0 1 5.49 15.73" stroke="#6AA8FF"/>
+    <path d="M5.76 16.17A7.5 7.5 0 0 1 4.89 14.39" stroke="#769FFF"/>
+    <path d="M5.07 14.87A7.5 7.5 0 0 1 4.56 12.95" stroke="#8296FF"/>
+    <path d="M4.64 13.46A7.5 7.5 0 0 1 4.52 11.48" stroke="#8E8DFF"/>
+    <path d="M4.50 12.00A7.5 7.5 0 0 1 4.76 10.04" stroke="#9D88FD"/>
+    <path d="M4.64 10.54A7.5 7.5 0 0 1 5.28 8.66" stroke="#AF87FA"/>
+    <path d="M5.07 9.13A7.5 7.5 0 0 1 6.06 7.41" stroke="#C187F7"/>
+    <path d="M5.76 7.83A7.5 7.5 0 0 1 7.07 6.35" stroke="#D386F4"/>
+    <path d="M6.70 6.70A7.5 7.5 0 0 1 8.27 5.49" stroke="#E083E5"/>
+    <path d="M7.83 5.76A7.5 7.5 0 0 1 9.61 4.89" stroke="#E97CCB"/>
+    <path d="M9.13 5.07A7.5 7.5 0 0 1 11.05 4.56" stroke="#F275B1"/>
+    <path d="M10.54 4.64A7.5 7.5 0 0 1 12.52 4.52" stroke="#FB6E97"/>
+  </g>
+  <circle cx="17.3" cy="6.7" r="2.7" fill="#FFFFFF" stroke="#1C1C1E" stroke-width="1"/>
+  <circle cx="12" cy="12" r="2.6" fill="#FFFFFF"/>
 </svg>

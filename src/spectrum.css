@@ -1,0 +1,13 @@
+/* One hue per direction, clockwise from "up". Shared by the overlay wheel and the
+   action grid in Settings so a direction has the same colour in both. */
+:root {
+  --spectrum: conic-gradient(#FF6B8A, #FF9778, #DDEB6A, #6FE08F, #62DCE0, #64ACFF, #9488FF, #DC86F2, #FF6B8A);
+}
+[data-dir="up"] { --tint: #FF6B8A; }
+[data-dir="up_right"] { --tint: #FF9778; }
+[data-dir="right"] { --tint: #DDEB6A; }
+[data-dir="down_right"] { --tint: #6FE08F; }
+[data-dir="down"] { --tint: #62DCE0; }
+[data-dir="down_left"] { --tint: #64ACFF; }
+[data-dir="left"] { --tint: #9488FF; }
+[data-dir="up_left"] { --tint: #DC86F2; }

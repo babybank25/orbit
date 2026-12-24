@@ -1,37 +1,158 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#34353C"/>
-      <stop offset="1" stop-color="#121317"/>
+      <stop offset="0" stop-color="#2C2C2E"/>
+      <stop offset="1" stop-color="#161618"/>
     </linearGradient>
-    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.10"/>
-      <stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0"/>
-    </linearGradient>
-    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#F3E3C3"/>
-      <stop offset="0.55" stop-color="#D9BE8C"/>
-      <stop offset="1" stop-color="#A88A55"/>
-    </linearGradient>
-    <radialGradient id="halo" cx="0.5" cy="0.5" r="0.5">
-      <stop offset="0" stop-color="#D9BE8C" stop-opacity="0.45"/>
-      <stop offset="1" stop-color="#D9BE8C" stop-opacity="0"/>
-    </radialGradient>
   </defs>
   <rect width="1024" height="1024" rx="232" fill="url(#bg)"/>
-  <rect width="1024" height="1024" rx="232" fill="url(#sheen)"/>
-  <rect x="6" y="6" width="1012" height="1012" rx="226" fill="none" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="12"/>
-  <circle cx="512" cy="512" r="300" fill="none" stroke="url(#gold)" stroke-width="30" opacity="0.9"/>
-  <circle cx="812.0" cy="512.0" r="30" fill="#E8D3A9" opacity="0.55"/>
-  <circle cx="724.1" cy="724.1" r="30" fill="#E8D3A9" opacity="0.55"/>
-  <circle cx="512.0" cy="812.0" r="30" fill="#E8D3A9" opacity="0.55"/>
-  <circle cx="299.9" cy="724.1" r="30" fill="#E8D3A9" opacity="0.55"/>
-  <circle cx="212.0" cy="512.0" r="30" fill="#E8D3A9" opacity="0.55"/>
-  <circle cx="299.9" cy="299.9" r="30" fill="#E8D3A9" opacity="0.55"/>
-  <circle cx="512.0" cy="212.0" r="30" fill="#E8D3A9" opacity="0.55"/>
-  <circle cx="724.1" cy="299.9" r="150" fill="url(#halo)"/>
-  <circle cx="724.1" cy="299.9" r="66" fill="url(#gold)"/>
-  <circle cx="706.1" cy="279.9" r="20" fill="#FFFFFF" opacity="0.45"/>
-  <circle cx="512" cy="512" r="92" fill="url(#gold)"/>
-  <circle cx="512" cy="512" r="92" fill="none" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="6"/>
+  <!-- SVG has no conic gradient: the spectrum ring is 144 short arcs (hues: src/spectrum.css) -->
+  <g fill="none" stroke-width="40">
+    <path d="M512.00 212.00A300 300 0 0 1 529.66 212.52" stroke="#FF6C8A"/>
+    <path d="M525.09 212.29A300 300 0 0 1 542.71 213.58" stroke="#FF6F89"/>
+    <path d="M538.15 213.14A300 300 0 0 1 555.70 215.20" stroke="#FF7188"/>
+    <path d="M551.16 214.57A300 300 0 0 1 568.60 217.39" stroke="#FF7487"/>
+    <path d="M564.09 216.56A300 300 0 0 1 581.40 220.14" stroke="#FF7686"/>
+    <path d="M576.93 219.11A300 300 0 0 1 594.06 223.44" stroke="#FF7885"/>
+    <path d="M589.65 222.22A300 300 0 0 1 606.57 227.30" stroke="#FF7B84"/>
+    <path d="M602.21 225.88A300 300 0 0 1 618.90 231.69" stroke="#FF7D83"/>
+    <path d="M614.61 230.09A300 300 0 0 1 631.02 236.62" stroke="#FF8082"/>
+    <path d="M626.81 234.84A300 300 0 0 1 642.92 242.08" stroke="#FF8281"/>
+    <path d="M638.79 240.11A300 300 0 0 1 654.57 248.04" stroke="#FF857F"/>
+    <path d="M650.52 245.90A300 300 0 0 1 665.95 254.51" stroke="#FF877F"/>
+    <path d="M662.00 252.19A300 300 0 0 1 677.03 261.47" stroke="#FF8A7E"/>
+    <path d="M673.19 258.98A300 300 0 0 1 687.81 268.91" stroke="#FF8C7D"/>
+    <path d="M684.07 266.25A300 300 0 0 1 698.24 276.81" stroke="#FF8E7C"/>
+    <path d="M694.63 273.99A300 300 0 0 1 708.32 285.16" stroke="#FF917B"/>
+    <path d="M704.84 282.19A300 300 0 0 1 718.03 293.94" stroke="#FF937A"/>
+    <path d="M714.68 290.82A300 300 0 0 1 727.35 303.13" stroke="#FF9679"/>
+    <path d="M724.13 299.87A300 300 0 0 1 736.25 312.72" stroke="#FE9978"/>
+    <path d="M733.18 309.32A300 300 0 0 1 744.73 322.70" stroke="#FC9E77"/>
+    <path d="M741.81 319.16A300 300 0 0 1 752.77 333.03" stroke="#FAA376"/>
+    <path d="M750.01 329.37A300 300 0 0 1 760.34 343.70" stroke="#F8A775"/>
+    <path d="M757.75 339.93A300 300 0 0 1 767.45 354.69" stroke="#F7AC75"/>
+    <path d="M765.02 350.81A300 300 0 0 1 774.07 365.99" stroke="#F5B174"/>
+    <path d="M771.81 362.00A300 300 0 0 1 780.19 377.56" stroke="#F3B573"/>
+    <path d="M778.10 373.48A300 300 0 0 1 785.80 389.38" stroke="#F1BA72"/>
+    <path d="M783.89 385.21A300 300 0 0 1 790.88 401.44" stroke="#EFBF71"/>
+    <path d="M789.16 397.19A300 300 0 0 1 795.44 413.71" stroke="#EDC371"/>
+    <path d="M793.91 409.39A300 300 0 0 1 799.46 426.17" stroke="#EBC870"/>
+    <path d="M798.12 421.79A300 300 0 0 1 802.93 438.79" stroke="#E9CD6F"/>
+    <path d="M801.78 434.35A300 300 0 0 1 805.85 451.55" stroke="#E7D16E"/>
+    <path d="M804.89 447.07A300 300 0 0 1 808.20 464.42" stroke="#E6D66E"/>
+    <path d="M807.44 459.91A300 300 0 0 1 810.00 477.39" stroke="#E4DB6D"/>
+    <path d="M809.43 472.84A300 300 0 0 1 811.22 490.42" stroke="#E2DF6C"/>
+    <path d="M810.86 485.85A300 300 0 0 1 811.88 503.49" stroke="#E0E46B"/>
+    <path d="M811.71 498.91A300 300 0 0 1 811.97 516.58" stroke="#DEE96A"/>
+    <path d="M812.00 512.00A300 300 0 0 1 811.48 529.66" stroke="#DAEB6B"/>
+    <path d="M811.71 525.09A300 300 0 0 1 810.42 542.71" stroke="#D4EA6D"/>
+    <path d="M810.86 538.15A300 300 0 0 1 808.80 555.70" stroke="#CEE96F"/>
+    <path d="M809.43 551.16A300 300 0 0 1 806.61 568.60" stroke="#C8E971"/>
+    <path d="M807.44 564.09A300 300 0 0 1 803.86 581.40" stroke="#C2E873"/>
+    <path d="M804.89 576.93A300 300 0 0 1 800.56 594.06" stroke="#BBE875"/>
+    <path d="M801.78 589.65A300 300 0 0 1 796.70 606.57" stroke="#B5E777"/>
+    <path d="M798.12 602.21A300 300 0 0 1 792.31 618.90" stroke="#AFE679"/>
+    <path d="M793.91 614.61A300 300 0 0 1 787.38 631.02" stroke="#A9E67B"/>
+    <path d="M789.16 626.81A300 300 0 0 1 781.92 642.92" stroke="#A3E57E"/>
+    <path d="M783.89 638.79A300 300 0 0 1 775.96 654.57" stroke="#9DE580"/>
+    <path d="M778.10 650.52A300 300 0 0 1 769.49 665.95" stroke="#97E482"/>
+    <path d="M771.81 662.00A300 300 0 0 1 762.53 677.03" stroke="#91E384"/>
+    <path d="M765.02 673.19A300 300 0 0 1 755.09 687.81" stroke="#8BE386"/>
+    <path d="M757.75 684.07A300 300 0 0 1 747.19 698.24" stroke="#84E288"/>
+    <path d="M750.01 694.63A300 300 0 0 1 738.84 708.32" stroke="#7EE28A"/>
+    <path d="M741.81 704.84A300 300 0 0 1 730.06 718.03" stroke="#78E18C"/>
+    <path d="M733.18 714.68A300 300 0 0 1 720.87 727.35" stroke="#72E08E"/>
+    <path d="M724.13 724.13A300 300 0 0 1 711.28 736.25" stroke="#6FE091"/>
+    <path d="M714.68 733.18A300 300 0 0 1 701.30 744.73" stroke="#6EE096"/>
+    <path d="M704.84 741.81A300 300 0 0 1 690.97 752.77" stroke="#6DDF9A"/>
+    <path d="M694.63 750.01A300 300 0 0 1 680.30 760.34" stroke="#6CDF9F"/>
+    <path d="M684.07 757.75A300 300 0 0 1 669.31 767.45" stroke="#6CDFA3"/>
+    <path d="M673.19 765.02A300 300 0 0 1 658.01 774.07" stroke="#6BDFA8"/>
+    <path d="M662.00 771.81A300 300 0 0 1 646.44 780.19" stroke="#6ADFAC"/>
+    <path d="M650.52 778.10A300 300 0 0 1 634.62 785.80" stroke="#6ADEB1"/>
+    <path d="M638.79 783.89A300 300 0 0 1 622.56 790.88" stroke="#69DEB5"/>
+    <path d="M626.81 789.16A300 300 0 0 1 610.29 795.44" stroke="#68DEBA"/>
+    <path d="M614.61 793.91A300 300 0 0 1 597.83 799.46" stroke="#67DEBE"/>
+    <path d="M602.21 798.12A300 300 0 0 1 585.21 802.93" stroke="#67DDC3"/>
+    <path d="M589.65 801.78A300 300 0 0 1 572.45 805.85" stroke="#66DDC7"/>
+    <path d="M576.93 804.89A300 300 0 0 1 559.58 808.20" stroke="#65DDCC"/>
+    <path d="M564.09 807.44A300 300 0 0 1 546.61 810.00" stroke="#65DDD0"/>
+    <path d="M551.16 809.43A300 300 0 0 1 533.58 811.22" stroke="#64DDD5"/>
+    <path d="M538.15 810.86A300 300 0 0 1 520.51 811.88" stroke="#63DCD9"/>
+    <path d="M525.09 811.71A300 300 0 0 1 507.42 811.97" stroke="#62DCDE"/>
+    <path d="M512.00 812.00A300 300 0 0 1 494.34 811.48" stroke="#62DBE1"/>
+    <path d="M498.91 811.71A300 300 0 0 1 481.29 810.42" stroke="#62D8E3"/>
+    <path d="M485.85 810.86A300 300 0 0 1 468.30 808.80" stroke="#62D5E4"/>
+    <path d="M472.84 809.43A300 300 0 0 1 455.40 806.61" stroke="#62D3E6"/>
+    <path d="M459.91 807.44A300 300 0 0 1 442.60 803.86" stroke="#63D0E8"/>
+    <path d="M447.07 804.89A300 300 0 0 1 429.94 800.56" stroke="#63CDE9"/>
+    <path d="M434.35 801.78A300 300 0 0 1 417.43 796.70" stroke="#63CBEB"/>
+    <path d="M421.79 798.12A300 300 0 0 1 405.10 792.31" stroke="#63C8ED"/>
+    <path d="M409.39 793.91A300 300 0 0 1 392.98 787.38" stroke="#63C5EF"/>
+    <path d="M397.19 789.16A300 300 0 0 1 381.08 781.92" stroke="#63C3F0"/>
+    <path d="M385.21 783.89A300 300 0 0 1 369.43 775.96" stroke="#63C0F2"/>
+    <path d="M373.48 778.10A300 300 0 0 1 358.05 769.49" stroke="#63BDF4"/>
+    <path d="M362.00 771.81A300 300 0 0 1 346.97 762.53" stroke="#63BBF6"/>
+    <path d="M350.81 765.02A300 300 0 0 1 336.19 755.09" stroke="#64B8F7"/>
+    <path d="M339.93 757.75A300 300 0 0 1 325.76 747.19" stroke="#64B5F9"/>
+    <path d="M329.37 750.01A300 300 0 0 1 315.68 738.84" stroke="#64B3FB"/>
+    <path d="M319.16 741.81A300 300 0 0 1 305.97 730.06" stroke="#64B0FC"/>
+    <path d="M309.32 733.18A300 300 0 0 1 296.65 720.87" stroke="#64ADFE"/>
+    <path d="M299.87 724.13A300 300 0 0 1 287.75 711.28" stroke="#65ABFF"/>
+    <path d="M290.82 714.68A300 300 0 0 1 279.27 701.30" stroke="#68A9FF"/>
+    <path d="M282.19 704.84A300 300 0 0 1 271.23 690.97" stroke="#6BA7FF"/>
+    <path d="M273.99 694.63A300 300 0 0 1 263.66 680.30" stroke="#6DA5FF"/>
+    <path d="M266.25 684.07A300 300 0 0 1 256.55 669.31" stroke="#70A3FF"/>
+    <path d="M258.98 673.19A300 300 0 0 1 249.93 658.01" stroke="#73A1FF"/>
+    <path d="M252.19 662.00A300 300 0 0 1 243.81 646.44" stroke="#759FFF"/>
+    <path d="M245.90 650.52A300 300 0 0 1 238.20 634.62" stroke="#789DFF"/>
+    <path d="M240.11 638.79A300 300 0 0 1 233.12 622.56" stroke="#7B9BFF"/>
+    <path d="M234.84 626.81A300 300 0 0 1 228.56 610.29" stroke="#7D99FF"/>
+    <path d="M230.09 614.61A300 300 0 0 1 224.54 597.83" stroke="#8097FF"/>
+    <path d="M225.88 602.21A300 300 0 0 1 221.07 585.21" stroke="#8395FF"/>
+    <path d="M222.22 589.65A300 300 0 0 1 218.15 572.45" stroke="#8593FF"/>
+    <path d="M219.11 576.93A300 300 0 0 1 215.80 559.58" stroke="#8891FF"/>
+    <path d="M216.56 564.09A300 300 0 0 1 214.00 546.61" stroke="#8B8FFF"/>
+    <path d="M214.57 551.16A300 300 0 0 1 212.78 533.58" stroke="#8D8DFF"/>
+    <path d="M213.14 538.15A300 300 0 0 1 212.12 520.51" stroke="#908BFF"/>
+    <path d="M212.29 525.09A300 300 0 0 1 212.03 507.42" stroke="#9389FF"/>
+    <path d="M212.00 512.00A300 300 0 0 1 212.52 494.34" stroke="#9688FF"/>
+    <path d="M212.29 498.91A300 300 0 0 1 213.58 481.29" stroke="#9A88FE"/>
+    <path d="M213.14 485.85A300 300 0 0 1 215.20 468.30" stroke="#9E88FD"/>
+    <path d="M214.57 472.84A300 300 0 0 1 217.39 455.40" stroke="#A288FC"/>
+    <path d="M216.56 459.91A300 300 0 0 1 220.14 442.60" stroke="#A688FC"/>
+    <path d="M219.11 447.07A300 300 0 0 1 223.44 429.94" stroke="#AA87FB"/>
+    <path d="M222.22 434.35A300 300 0 0 1 227.30 417.43" stroke="#AE87FA"/>
+    <path d="M225.88 421.79A300 300 0 0 1 231.69 405.10" stroke="#B287FA"/>
+    <path d="M230.09 409.39A300 300 0 0 1 236.62 392.98" stroke="#B687F9"/>
+    <path d="M234.84 397.19A300 300 0 0 1 242.08 381.08" stroke="#BA87F8"/>
+    <path d="M240.11 385.21A300 300 0 0 1 248.04 369.43" stroke="#BE87F7"/>
+    <path d="M245.90 373.48A300 300 0 0 1 254.51 358.05" stroke="#C287F7"/>
+    <path d="M252.19 362.00A300 300 0 0 1 261.47 346.97" stroke="#C687F6"/>
+    <path d="M258.98 350.81A300 300 0 0 1 268.91 336.19" stroke="#CA87F5"/>
+    <path d="M266.25 339.93A300 300 0 0 1 276.81 325.76" stroke="#CE86F5"/>
+    <path d="M273.99 329.37A300 300 0 0 1 285.16 315.68" stroke="#D286F4"/>
+    <path d="M282.19 319.16A300 300 0 0 1 293.94 305.97" stroke="#D686F3"/>
+    <path d="M290.82 309.32A300 300 0 0 1 303.13 296.65" stroke="#DA86F2"/>
+    <path d="M299.87 299.87A300 300 0 0 1 312.72 287.75" stroke="#DD85EF"/>
+    <path d="M309.32 290.82A300 300 0 0 1 322.70 279.27" stroke="#DF84E9"/>
+    <path d="M319.16 282.19A300 300 0 0 1 333.03 271.23" stroke="#E182E4"/>
+    <path d="M329.37 273.99A300 300 0 0 1 343.70 263.66" stroke="#E381DE"/>
+    <path d="M339.93 266.25A300 300 0 0 1 354.69 256.55" stroke="#E57FD8"/>
+    <path d="M350.81 258.98A300 300 0 0 1 365.99 249.93" stroke="#E77ED2"/>
+    <path d="M362.00 252.19A300 300 0 0 1 377.56 243.81" stroke="#E97CCC"/>
+    <path d="M373.48 245.90A300 300 0 0 1 389.38 238.20" stroke="#EB7BC7"/>
+    <path d="M385.21 240.11A300 300 0 0 1 401.44 233.12" stroke="#ED79C1"/>
+    <path d="M397.19 234.84A300 300 0 0 1 413.71 228.56" stroke="#EE78BB"/>
+    <path d="M409.39 230.09A300 300 0 0 1 426.17 224.54" stroke="#F076B5"/>
+    <path d="M421.79 225.88A300 300 0 0 1 438.79 221.07" stroke="#F275B0"/>
+    <path d="M434.35 222.22A300 300 0 0 1 451.55 218.15" stroke="#F473AA"/>
+    <path d="M447.07 219.11A300 300 0 0 1 464.42 215.80" stroke="#F672A4"/>
+    <path d="M459.91 216.56A300 300 0 0 1 477.39 214.00" stroke="#F8709E"/>
+    <path d="M472.84 214.57A300 300 0 0 1 490.42 212.78" stroke="#FA6F98"/>
+    <path d="M485.85 213.14A300 300 0 0 1 503.49 212.12" stroke="#FC6D93"/>
+    <path d="M498.91 212.29A300 300 0 0 1 516.58 212.03" stroke="#FE6C8D"/>
+  </g>
+  <circle cx="724.1" cy="299.9" r="84" fill="#FFFFFF" stroke="#232325" stroke-width="32"/>
+  <circle cx="512" cy="512" r="96" fill="#FFFFFF"/>
 </svg>

@@ -195,7 +195,7 @@ function renderGrid() {
     const isConfigured = !!action;
     cell.className = `direction-card aspect-square rounded-xl border flex flex-col items-center justify-center gap-1.5 cursor-pointer p-2 text-center ${
       isConfigured
-        ? "border-primary/40 bg-primary/5 configured"
+        ? "configured"
         : "border-white/10 bg-surface-container hover:border-white/20"
     }`;
     cell.dataset.dir = dir;
@@ -208,7 +208,7 @@ function renderGrid() {
         : `<span class="material-symbols-outlined text-xl text-primary" style="font-variation-settings:'FILL' 0,'wght' 200">${icon}</span>`;
       cell.innerHTML = `
         ${glyph}
-        <p class="text-2xs font-semibold text-primary truncate w-full px-1">${escapeHtml(action.label)}</p>
+        <p class="text-2xs font-semibold text-on-surface truncate w-full px-1">${escapeHtml(action.label)}</p>
         <p class="text-2xs text-on-surface-variant">${DIR_LABEL[dir] ?? dir}</p>
       `;
     } else {

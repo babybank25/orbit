@@ -203,6 +203,7 @@ function renderHub() {
     : null;
   lens.classList.toggle("is-on", Boolean(activeEl));
   if (activeEl) {
+    lens.dataset.dir = activeEl.dataset.dir;
     lens.style.setProperty("--tx", activeEl.style.getPropertyValue("--tx"));
     lens.style.setProperty("--ty", activeEl.style.getPropertyValue("--ty"));
   }
