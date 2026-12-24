@@ -103,6 +103,9 @@ let selectedItemId: string | null = null;
 let hoverItems: RadialSectorItem[] = [];
 let hoverItemCount = 8;
 let hoverDeadzonePx = 24;
+let openingTimer: number | undefined;
+let openedAt = 0;
+let hubItemId: string | null = null;
 
 function applyState(nextState: { isVisible: boolean; hoveredItemId: string | null }) {
   isVisible = nextState.isVisible;
@@ -208,6 +211,13 @@ function renderHub() {
     lens.style.setProperty("--ty", activeEl.style.getPropertyValue("--ty"));
   }
 
+  const isNewItem = isPreview && hubItemId !== null && hubItemId !== activeId;
+  hubItemId = isPreview ? activeId : null;
+  if (isNewItem && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    const duration = parseInt(document.documentElement.style.getPropertyValue("--anim-speed") || "120", 10);
+    hubPreview.animate([{ opacity: 0.35, transform: "translateY(3px)" }, { opacity: 1, transform: "none" }], { duration, easing: "ease-out" });
+  }
+
   if (view.mode !== "preview") {
     menu.classList.remove("has-backdrop");
     hubBackdrop.style.backgroundImage = "";
@@ -295,6 +305,10 @@ function renderItems(payload: OverlayPayload) {
     const isActive = isSelected || item.direction === hoveredItemId;
     const el = document.createElement("div");
     el.className = "radial-item";
+    // Slots are rebuilt on every payload: resume the opening motion, don't restart it.
+    if (menu.classList.contains("opening")) {
+      el.style.animationDelay = `${openedAt - performance.now()}ms`;
+    }
     el.dataset.dir = item.direction;
 
     let icon: HTMLElement;
@@ -362,6 +376,10 @@ function applyOverlayPayload(payload: OverlayPayload, animateOpen: boolean) {
     const root = document.documentElement;
     const speed = root.style.getPropertyValue("--anim-speed");
     if (speed !== "0ms") {
+      openedAt = performance.now();
+      menu.classList.add("opening");
+      window.clearTimeout(openingTimer);
+      openingTimer = window.setTimeout(() => menu.classList.remove("opening"), parseInt(speed || "120", 10) * 2);
       menu.style.animation = `menuIn ${speed || "120ms"} cubic-bezier(0.2, 0.8, 0.2, 1) both`;
     } else {
       menu.style.opacity = "1";
@@ -399,6 +417,8 @@ listen<void>("overlay-hidden", () => {
   setHoveredItem(null);
   renderHub();
   menu.style.animation = "";
+  window.clearTimeout(openingTimer);
+  menu.classList.remove("opening");
 });
 
 void bootstrapMenu();

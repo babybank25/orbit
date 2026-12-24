@@ -137,15 +137,18 @@ function currentActions(): Record<string, ActionConfig> {
   return p ? p.actions : config.actions;
 }
 
+let toastTimer: number | undefined;
+
 function showToast(msg: string, isError = false) {
   const toast = document.getElementById("toast")!;
   const icon = document.getElementById("toast-icon")!;
   const msgEl = document.getElementById("toast-msg")!;
-  icon.textContent = isError ? "error_outline" : "check_circle";
+  icon.textContent = isError ? "error" : "check_circle";
   icon.className = `material-symbols-outlined text-base thin ${isError ? "text-error" : "text-primary"}`;
   msgEl.textContent = msg;
   toast.classList.remove("hidden");
-  setTimeout(() => toast.classList.add("hidden"), 2500);
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => toast.classList.add("hidden"), 2500);
 }
 
 function setActivationError(message: string) {
@@ -181,12 +184,13 @@ function renderGrid() {
   const grid = document.getElementById("radial-grid")!;
   grid.innerHTML = "";
 
-  GRID_LAYOUT.forEach((dir) => {
+  GRID_LAYOUT.forEach((dir, i) => {
     const cell = document.createElement("div");
+    cell.style.setProperty("--i", String(i));
 
     if (!dir) {
       cell.className = "aspect-square rounded-full border-2 border-white/10 flex items-center justify-center bg-surface-container";
-      cell.innerHTML = `<img src="/orbit-mark.svg" alt="" class="w-12 h-12 opacity-60"/>`;
+      cell.innerHTML = `<img src="/orbit-mark.svg" alt="" class="w-12 h-12 opacity-50 grayscale"/>`;
       grid.appendChild(cell);
       return;
     }
@@ -201,11 +205,11 @@ function renderGrid() {
     cell.dataset.dir = dir;
 
     if (isConfigured && action) {
-      const icon = TYPE_ICON[action.type] ?? "help_outline";
+      const icon = TYPE_ICON[action.type] ?? "help";
       const siteIcon = action.type === "open_url" ? siteIcons[action.value] : undefined;
       const glyph = siteIcon
         ? `<img src="${convertFileSrc(siteIcon)}" alt="" class="w-7 h-7 object-contain rounded-md">`
-        : `<span class="material-symbols-outlined text-xl text-primary" style="font-variation-settings:'FILL' 0,'wght' 200">${icon}</span>`;
+        : `<span class="material-symbols-outlined text-xl text-on-surface" style="font-variation-settings:'FILL' 0,'wght' 200">${icon}</span>`;
       cell.innerHTML = `
         ${glyph}
         <p class="text-2xs font-semibold text-on-surface truncate w-full px-1">${escapeHtml(action.label)}</p>
@@ -640,6 +644,33 @@ function applyAppPicker() {
   closeAppPicker();
 }
 
+// Cards ease in when the visible action set changes, not on every re-render.
+let gridEntranceTimer: number | undefined;
+
+function playGridEntrance() {
+  const grid = document.getElementById("radial-grid")!;
+  window.clearTimeout(gridEntranceTimer);
+  grid.classList.add("entering");
+  gridEntranceTimer = window.setTimeout(() => grid.classList.remove("entering"), 450);
+}
+
+function setupNavPill() {
+  const items = document.getElementById("nav-items")!;
+  const pill = document.createElement("div");
+  pill.className = "nav-pill";
+  items.append(pill);
+  const place = () => {
+    const active = items.querySelector<HTMLElement>(".nav-item.active");
+    if (!active) return;
+    pill.style.height = `${active.offsetHeight}px`;
+    pill.style.transform = `translateY(${active.offsetTop}px)`;
+  };
+  new MutationObserver(place).observe(items, { subtree: true, attributeFilter: ["class"] });
+  // Tailwind and the fonts load late and change the row heights.
+  const rows = new ResizeObserver(place);
+  items.querySelectorAll(".nav-item").forEach((el) => rows.observe(el));
+}
+
 function navigateTo(page: string) {
   document.querySelectorAll("[id^='page-']").forEach((el) => el.classList.add("hidden"));
   document.getElementById(`page-${page}`)?.classList.remove("hidden");
@@ -652,6 +683,7 @@ function navigateTo(page: string) {
     renderProfiles();
     renderDisabledApps();
   }
+  if (page === "actions") playGridEntrance();
   if (page === "settings") renderSettingsPage();
   if (page === "dashboard") void renderDashboard();
 }
@@ -791,6 +823,7 @@ async function commitAddApp() {
 // ── URL / value validator for action modal ──────────────────────────────────
 async function init() {
   enhanceSelects();
+  setupNavPill();
   try {
     config = await invoke<AppConfig>("get_config");
     renderGrid();
@@ -977,6 +1010,7 @@ async function init() {
     const v = (e.target as HTMLSelectElement).value;
     activeProfileIndex = v === "default" ? null : parseInt(v, 10);
     renderGrid();
+    playGridEntrance();
   });
   document.getElementById("btn-add-profile")?.addEventListener("click", () => openProfileModal(null));
   document.getElementById("profile-cancel")?.addEventListener("click", closeProfileModal);

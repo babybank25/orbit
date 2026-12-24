@@ -130,7 +130,9 @@ function showMenu(select: HTMLSelectElement, button: HTMLButtonElement) {
     document.removeEventListener("mousedown", onOutside, true);
     window.removeEventListener("blur", close);
     window.removeEventListener("resize", close);
-    menu.remove();
+    menu.classList.remove("open");
+    menu.style.pointerEvents = "none";
+    setTimeout(() => menu.remove(), 140); // let the fade finish
     button.classList.remove("open");
     if (openMenu?.menu === menu) openMenu = null;
   }

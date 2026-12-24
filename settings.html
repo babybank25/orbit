@@ -5,7 +5,7 @@
 <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
 <title>Orbit</title>
 <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
-<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200&display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200&icon_names=add,add_circle,apps,block,bolt,check_circle,content_paste,dashboard,download,error,folder_open,group_work,help,keyboard,language,orbit,radio_button_unchecked,refresh,save,search,settings,upload,verified_user&display=block" rel="stylesheet"/>
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet"/>
 <script id="tailwind-config">
 tailwind.config = {
@@ -50,15 +50,14 @@ tailwind.config = {
 </script>
 <style>
   :root {
-    --grain: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.06 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+    --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+    --ease-spring: cubic-bezier(0.3, 1.35, 0.5, 1);
   }
   html { background: transparent; }
   body {
     /* Acrylic (tauri.conf windowEffects) blurs the desktop behind the window;
        keep the tint light so it reads as iOS dark material, not a solid fill. */
     background-color: rgba(18,19,24,0.30);
-    background-image: var(--grain), radial-gradient(circle at 50% 0%, rgba(255,255,255,0.08), transparent 52%);
-    background-attachment: fixed;
     -webkit-app-region: no-drag;
   }
   .titlebar {
@@ -67,57 +66,37 @@ tailwind.config = {
   .titlebar button {
     -webkit-app-region: no-drag;
   }
-  /* iOS-style thin material: light translucent sheet, bright hairline, top sheen. */
+  /* Flat iOS grouped surfaces. The window's acrylic already blurs the desktop;
+     blurring again per panel only costs frames. */
   .glass, .direction-card {
-    background-color: rgba(255,255,255,0.05);
-    background-image:
-      linear-gradient(180deg, rgba(255,255,255,0.07), transparent 42%),
-      var(--grain);
-    border: 1px solid rgba(255,255,255,0.16);
-    box-shadow:
-      inset 0 1px 0 rgba(255,255,255,0.22),
-      inset 0 -1px 0 rgba(255,255,255,0.04),
-      0 12px 32px rgba(0,0,0,0.22);
-    backdrop-filter: blur(30px) saturate(180%);
-    -webkit-backdrop-filter: blur(30px) saturate(180%);
+    background-color: rgba(255,255,255,0.055);
+    border: 1px solid rgba(255,255,255,0.10);
     border-radius: 18px;
   }
-  .glass {
-    position: relative;
-  }
-  /* iOS uses one material layer; anything inside it is a dark grouped sheet.
-     Stacking translucent white + blur turned nested panels milky grey. */
-  .glass .glass,
-  .glass .direction-card {
-    background-color: rgba(0,0,0,0.24);
-    background-image: none;
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-    border-color: rgba(255,255,255,0.08);
-    box-shadow: inset 0 1px 0 rgba(255,255,255,0.05);
-  }
+  .glass { position: relative; }
+  .glass .glass { background-color: rgba(0,0,0,0.20); border-color: rgba(255,255,255,0.07); }
   .list-row {
     border-bottom: 1px solid rgba(255, 255, 255, 0.05);
     transition: background-color 0.15s ease;
   }
   .list-row:hover { background-color: rgba(255, 255, 255, 0.04); }
   .list-row:last-child { border-bottom: none; }
-  .nav-item { transition: all 0.15s ease; }
-  .nav-item:hover { background-color: rgba(255,255,255,0.05); }
-  .nav-item.active { background-color: rgba(64,156,255,0.16); }
+  .nav-item { position: relative; z-index: 1; transition: color .15s ease; }
+  .nav-item:not(.active):hover { color: #F2F2F7; }
+  .nav-pill {
+    position: absolute; top: 0; left: 0; right: 0; margin: 0 !important;
+    border-radius: 10px; background: rgba(64,156,255,0.16);
+    transition: transform .26s var(--ease-out);
+  }
   .thin { font-variation-settings: 'FILL' 0, 'wght' 200; }
-  .direction-card { transition: all 0.15s ease; }
-  /* --tint comes from src/spectrum.css, one hue per direction. */
-  .direction-card:hover { border-color: rgba(255,255,255,0.34) !important; }
-  .direction-card.configured {
-    background-color: color-mix(in srgb, var(--tint) 9%, transparent);
-    border-color: color-mix(in srgb, var(--tint) 42%, transparent) !important;
+  .direction-card {
+    transition: transform .18s var(--ease-out), background-color .15s ease, border-color .15s ease;
   }
-  .direction-card.configured:hover {
-    background-color: color-mix(in srgb, var(--tint) 14%, transparent);
-    border-color: color-mix(in srgb, var(--tint) 70%, transparent) !important;
-  }
-  .direction-card.configured .material-symbols-outlined { color: var(--tint); }
+  .direction-card:not(.configured) { background-color: rgba(255,255,255,0.025); }
+  .direction-card:hover { background-color: rgba(255,255,255,0.09); border-color: rgba(255,255,255,0.22); transform: translateY(-2px); }
+  .direction-card:active { transform: scale(0.97); transition-duration: .08s; }
+  .direction-card > :first-child { transition: transform .22s var(--ease-spring); }
+  .direction-card:hover > :first-child { transform: scale(1.12); }
 
   input:not([type="checkbox"]):not([type="file"]), select {
     background-color: rgba(255,255,255,0.06) !important;
@@ -134,7 +113,7 @@ tailwind.config = {
     background: #0071E3;
     color: #FFFFFF;
     border-radius: 10px;
-    transition: background-color .15s ease;
+    transition: background-color .15s ease, transform .16s var(--ease-out);
   }
   button.bg-primary-container:hover { background: #0A7DF0; opacity: 1; }
   button.bg-primary-container:active { background: #0062C4; }
@@ -145,12 +124,36 @@ tailwind.config = {
     background-color: rgba(255,255,255,0.05);
     border-color: rgba(255,255,255,0.12);
     border-radius: 10px;
-    transition: background-color .15s ease, border-color .15s ease, color .15s ease;
+    transition: background-color .15s ease, border-color .15s ease, color .15s ease, transform .16s var(--ease-out);
   }
   main button.border:hover, .glass button.border:not(.traffic):hover {
     background-color: rgba(255,255,255,0.09);
     border-color: rgba(255,255,255,0.24);
     color: #FFFFFF;
+  }
+
+  /* Motion: transform and opacity only, 100-260 ms, and input is never blocked by it. */
+  main button:active:not(:disabled), .modal button:active:not(:disabled) { transform: scale(0.96); }
+  @keyframes riseIn { from { opacity: 0; transform: translateY(8px); } }
+  @keyframes cardIn { from { opacity: 0; transform: scale(0.94); } }
+  main > div > .overflow-y-auto > * { animation: riseIn .22s var(--ease-out); }
+  [id^="activation-"][id$="-group"] { animation: riseIn .18s var(--ease-out); }
+  #radial-grid.entering > * { animation: cardIn .24s var(--ease-out) backwards; animation-delay: calc(var(--i) * 16ms); }
+  /* .hidden still sets display: none; allow-discrete keeps it painted while fading out. */
+  .modal, #toast { transition: opacity .16s ease, transform .2s var(--ease-out), display .2s allow-discrete; }
+  .modal > .glass { background-color: #2C2C2E; transition: transform .2s var(--ease-out); }
+  .modal > .glass .glass { background-color: rgba(255,255,255,0.05); }
+  .modal.hidden, #toast.hidden { opacity: 0; pointer-events: none; }
+  .modal.hidden > .glass { transform: scale(0.97); }
+  #toast { background-color: #2C2C2E; }
+  #toast.hidden { transform: translateY(10px); }
+  @starting-style {
+    .modal, #toast { opacity: 0; }
+    .modal > .glass { transform: scale(0.95); }
+    #toast { transform: translateY(14px); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
   }
 
   /* Window controls (macOS traffic lights). Muted at rest = calmer chrome. */
@@ -176,6 +179,7 @@ tailwind.config = {
   /* !important: Tailwind's peer-checked:* utility is more specific than these. */
   input.peer:checked + div { background-color: #30D158 !important; }
   input.peer:checked + div::after { background-color: #FFFFFF !important; }
+  input.peer + div::after { transition: transform .26s var(--ease-spring), background-color .15s ease !important; }
   /* Native dropdown popups are opaque; a dark sheet keeps light option text readable. */
   :root { color-scheme: dark; }
   select option { background-color: #1C1D22; color: #F2F2F7; }
@@ -201,8 +205,7 @@ tailwind.config = {
   .ios-select path { fill: none; stroke: #409CFF; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
   .ios-menu {
     position: fixed; z-index: 100; padding: 5px; max-height: 320px; overflow-y: auto;
-    background: rgba(36,37,43,0.86);
-    backdrop-filter: blur(28px) saturate(180%); -webkit-backdrop-filter: blur(28px) saturate(180%);
+    background: #2C2C2E;
     border: 0.5px solid rgba(255,255,255,0.16); border-radius: 14px;
     box-shadow: 0 18px 50px rgba(0,0,0,0.45), 0 2px 8px rgba(0,0,0,0.25), inset 0 1px 0 rgba(255,255,255,0.08);
     opacity: 0; transform: scale(.94); transition: opacity .14s ease, transform .18s cubic-bezier(.2,.9,.3,1.2);
@@ -225,7 +228,6 @@ tailwind.config = {
   ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.18); border-radius: 99px; }
   ::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.30); }
 </style>
-<link href="/src/spectrum.css" rel="stylesheet"/>
 <script type="module" src="/src/settings.ts" defer></script>
 </head>
 <body class="text-on-surface font-sans min-h-screen flex flex-col overflow-hidden select-none" style="height:100vh;">
@@ -261,8 +263,8 @@ tailwind.config = {
 <div class="flex flex-1 overflow-hidden">
 
   <!-- Sidebar -->
-  <nav class="glass w-60 shrink-0 flex flex-col border-r border-white/10 bg-surface/20 backdrop-blur-xl py-5 px-3">
-    <div class="flex-1 space-y-0.5">
+  <nav class="glass w-60 shrink-0 flex flex-col border-r border-white/10 bg-surface/20 py-5 px-3">
+    <div id="nav-items" class="relative flex-1 space-y-0.5">
       <a class="nav-item flex items-center gap-3 px-3 py-2 rounded text-on-surface-variant cursor-pointer" data-page="dashboard">
         <span class="material-symbols-outlined text-[20px] thin">dashboard</span>
         <span class="text-sm">Dashboard</span>
@@ -295,7 +297,7 @@ tailwind.config = {
 
     <!-- Page: Actions -->
     <div id="page-actions" class="flex-1 flex flex-col overflow-hidden">
-      <header class="glass flex items-center justify-between px-8 py-4 border-b border-white/10 bg-surface/10 backdrop-blur-xl shrink-0">
+      <header class="glass flex items-center justify-between px-8 py-4 border-b border-white/10 bg-surface/10 shrink-0">
         <div>
           <h2 class="text-xl font-semibold text-on-surface tracking-tight">Actions</h2>
           <p class="text-xs text-on-surface-variant mt-0.5">Assign actions to each radial direction</p>
@@ -361,7 +363,7 @@ tailwind.config = {
 
     <!-- Page: Profiles -->
     <div id="page-profiles" class="flex-1 flex flex-col overflow-hidden hidden">
-      <header class="glass flex items-center justify-between px-8 py-4 border-b border-white/10 bg-surface/10 backdrop-blur-xl shrink-0">
+      <header class="glass flex items-center justify-between px-8 py-4 border-b border-white/10 bg-surface/10 shrink-0">
         <div>
           <h2 class="text-xl font-semibold text-on-surface tracking-tight">Profiles</h2>
           <p class="text-xs text-on-surface-variant mt-0.5">App-specific action profiles and disabled applications</p>
@@ -380,7 +382,7 @@ tailwind.config = {
 
       <div class="flex-1 overflow-y-auto p-8">
         <div class="max-w-2xl mx-auto glass rounded-xl overflow-hidden mb-6">
-          <div class="px-5 py-3 border-b border-white/10 bg-surface-variant/20">
+          <div class="px-5 py-3 border-b border-white/10 bg-white/5">
             <p class="text-xs text-on-surface-variant">App <span class="text-primary font-medium">profiles</span> override the default actions when a matching application is focused. Edit a profile's actions from the Actions tab.</p>
           </div>
           <div id="profiles-list">
@@ -388,10 +390,10 @@ tailwind.config = {
           </div>
         </div>
         <div class="max-w-2xl mx-auto glass rounded-xl overflow-hidden">
-          <div class="px-5 py-3 border-b border-white/10 bg-surface-variant/20">
+          <div class="px-5 py-3 border-b border-white/10 bg-white/5">
             <p class="text-xs text-on-surface-variant">Orbit will be <span class="text-error font-medium">disabled</span> when these applications are focused.</p>
           </div>
-          <div class="grid grid-cols-12 gap-3 px-5 py-2 border-b border-white/5 bg-surface-variant/10">
+          <div class="grid grid-cols-12 gap-3 px-5 py-2 border-b border-white/5 bg-white/[0.02]">
             <div class="col-span-7 text-2xs font-mono text-on-surface-variant uppercase tracking-wider">Executable</div>
             <div class="col-span-3 text-2xs font-mono text-on-surface-variant uppercase tracking-wider">Status</div>
             <div class="col-span-2 text-right text-2xs font-mono text-on-surface-variant uppercase tracking-wider">Action</div>
@@ -405,7 +407,7 @@ tailwind.config = {
 
     <!-- Page: Settings -->
     <div id="page-settings" class="flex-1 flex flex-col overflow-hidden hidden">
-      <header class="glass flex items-center px-8 py-4 border-b border-white/10 bg-surface/10 backdrop-blur-xl shrink-0">
+      <header class="glass flex items-center px-8 py-4 border-b border-white/10 bg-surface/10 shrink-0">
         <div>
           <h2 class="text-xl font-semibold text-on-surface tracking-tight">Settings</h2>
           <p class="text-xs text-on-surface-variant mt-0.5">Overlay and general settings</p>
@@ -518,7 +520,7 @@ tailwind.config = {
 
     <!-- Page: Dashboard -->
     <div id="page-dashboard" class="flex-1 flex flex-col overflow-hidden hidden">
-      <header class="glass flex items-center px-8 py-4 border-b border-white/10 bg-surface/10 backdrop-blur-xl shrink-0">
+      <header class="glass flex items-center px-8 py-4 border-b border-white/10 bg-surface/10 shrink-0">
         <h2 class="text-xl font-semibold text-on-surface tracking-tight">Dashboard</h2>
       </header>
       <div class="flex-1 overflow-y-auto p-8">
@@ -567,7 +569,7 @@ tailwind.config = {
 </div>
 
 <!-- Action Edit Modal -->
-<div id="modal" class="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 hidden">
+<div id="modal" class="modal fixed inset-0 bg-black/60 flex items-center justify-center z-50 hidden">
   <div class="glass rounded-xl w-full max-w-md p-6 mx-4 shadow-2xl">
     <h3 class="text-base font-semibold text-on-surface mb-4" id="modal-title">Edit Action</h3>
     <input type="hidden" id="modal-direction"/>
@@ -602,7 +604,7 @@ tailwind.config = {
 </div>
 
 <!-- App picker modal (search & select running apps) -->
-<div id="app-picker-modal" class="fixed inset-0 z-[60] hidden items-center justify-center bg-black/50 backdrop-blur-sm flex">
+<div id="app-picker-modal" class="modal fixed inset-0 z-[60] hidden items-center justify-center bg-black/50 flex">
   <div class="glass rounded-xl p-6 w-full max-w-lg mx-4 flex flex-col" style="max-height:80vh">
     <div class="flex items-center justify-between mb-1">
       <h3 class="text-lg font-semibold text-on-surface">Pick running apps</h3>
@@ -626,7 +628,7 @@ tailwind.config = {
 </div>
 
 <!-- Profile modal -->
-<div id="profile-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/50 backdrop-blur-sm flex">
+<div id="profile-modal" class="modal fixed inset-0 z-50 hidden items-center justify-center bg-black/50 flex">
   <div class="glass rounded-xl p-6 w-full max-w-md mx-4">
     <h3 id="profile-modal-title" class="text-lg font-semibold text-on-surface mb-4">New Profile</h3>
     <div class="space-y-4">
@@ -661,7 +663,7 @@ tailwind.config = {
 </div>
 
 <!-- Add Executable Modal (replaces window.prompt) -->
-<div id="add-app-modal" class="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 hidden">
+<div id="add-app-modal" class="modal fixed inset-0 bg-black/60 flex items-center justify-center z-50 hidden">
   <div class="glass rounded-xl w-full max-w-sm p-6 mx-4 shadow-2xl">
     <h3 class="text-base font-semibold text-on-surface mb-1">Disable Application</h3>
     <p class="text-2xs text-on-surface-variant mb-4">Orbit will not activate when this app is in focus.</p>
