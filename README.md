@@ -1,50 +1,73 @@
 # Orbit
 
-Orbit is a radial command wheel for Windows. Hold a mouse combo or a shortcut
-anywhere, move towards a direction, release, and Orbit runs the action you put
-there.
+English | [ไทย](docs/README.th.md) | [简体中文](docs/README.zh-CN.md) | [日本語](docs/README.ja.md)
 
-Built with [Tauri 2](https://tauri.app/), Rust and TypeScript.
+Orbit is a radial menu for Windows. Press a mouse or keyboard trigger anywhere,
+move towards one of eight directions, and Orbit runs what you put there.
 
-## Features
+<img src="docs/images/wheel.png" alt="The Orbit wheel open with Terminal selected" width="480">
 
-- 4 or 8 directions, each running one action: open a URL, open an app, open a
-  folder, press a hotkey, or paste text
-- Activation by mouse combo, keyboard shortcut, or modifier + mouse button
-- Hold mode (release to run) or toggle mode (click to run)
-- Per-app profiles that replace the default actions, and a list of apps where
-  Orbit stays off
-- Tray icon, start with Windows, config import and export
+## What it does
 
-## Requirements
+- Each direction opens a website, an app or a folder, presses a hotkey, or pastes text.
+- The trigger can be left + right click, a double right click, the middle or side
+  buttons, Ctrl, Alt or Shift with a mouse button, or a keyboard shortcut.
+  With a modifier and a mouse button, either one can go first.
+- Hold mode runs the action when you release. Toggle mode keeps the wheel open
+  until you click. Esc closes it in both.
+- A profile replaces the actions while a given app is in front, and Orbit can stay
+  off completely in the apps you list, such as games.
 
-- Windows 10 or 11 with the
-  [WebView2 runtime](https://developer.microsoft.com/microsoft-edge/webview2/)
-- To build: [Node.js](https://nodejs.org/) 20+, stable [Rust](https://rustup.rs/)
-  (MSVC toolchain) and Visual Studio 2022 or its Build Tools with the
-  "Desktop development with C++" workload
-- An internet connection for the interface, see [Privacy](#privacy)
+<img src="docs/images/actions.png" alt="Actions page: a three by three grid with one action per direction" width="720">
 
-## Build
+<img src="docs/images/settings.png" alt="Settings page: trigger, number of directions, radius and animation speed" width="720">
 
-Run from the repository root:
+The screenshots use a sample configuration.
+
+## Install
+
+There is no packaged download yet, so build it from source. You need:
+
+- Windows 10 or 11 with the [WebView2 runtime](https://developer.microsoft.com/microsoft-edge/webview2/)
+- [Node.js](https://nodejs.org/) 20 or later
+- Stable [Rust](https://rustup.rs/) with the MSVC toolchain
+- Visual Studio 2022 or its Build Tools, with "Desktop development with C++"
 
 ```powershell
 npm ci
 npm run build:release
 ```
 
-The result is `src-tauri\target\release\Orbit.exe`. If linking fails,
-run it from "Developer PowerShell for VS 2022" rather than Git Bash, whose own `link`
-command hides the MSVC linker.
+This writes `src-tauri\target\release\Orbit.exe`, a single file that needs no
+installer. If linking fails in Git Bash, use "Developer PowerShell for VS 2022":
+Git Bash has its own `link` command that hides the MSVC linker.
 
-Release builds are plain executables; installers are turned off
-(`bundle.active` in `src-tauri/tauri.conf.json`). Use `build:release` for any exe
-you share: it strips your local paths, and with them your Windows user name, from
-the binary. Do not use `cargo build --release` on its own, because that exe
-expects the dev server.
+If you share a build, make it with `build:release`. It removes your local paths,
+and with them your Windows user name, from the exe.
 
-## Develop
+## Configuration
+
+Settings are in `%APPDATA%\Orbit\config.json`. You can export and import them from
+the Actions page. App and folder paths accept environment variables such as
+`%USERPROFILE%\Downloads`, so one config works on several machines.
+
+An exported config contains everything you typed, including text snippets. Read it
+before you share it.
+
+## Privacy
+
+Orbit has no account and no telemetry. You should still know that:
+
+- It installs global mouse and keyboard hooks to notice the trigger. Keystrokes are not logged.
+- For each website you add, it downloads the page, its icon and its preview image,
+  and caches them in `%APPDATA%\Orbit\previews`.
+- Its windows load Tailwind CSS from `cdn.tailwindcss.com` and fonts from Google Fonts,
+  so the interface needs an internet connection and those services see a request
+  when Orbit starts.
+- Logs in `%APPDATA%\Orbit\logs` can contain action labels, website addresses, app
+  names and local paths. Check them before you attach them to an issue.
+
+## Development
 
 ```powershell
 npm run tauri dev
@@ -54,41 +77,21 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 | Path | Contents |
 | --- | --- |
-| `index.html`, `src/main.ts` | Overlay wheel |
-| `settings.html`, `src/settings.ts` | Settings window |
+| `index.html`, `src/main.ts` | The wheel |
+| `settings.html`, `src/settings.ts` | The settings window |
 | `src-tauri/src/hook.rs` | Global mouse and keyboard hooks |
 | `src-tauri/src/input/`, `trigger_loop.rs` | Trigger state machine and its loop |
 | `src-tauri/src/runner.rs` | Runs the selected action |
-| `src-tauri/src/config/` | Config model, defaults, validation, loading |
+| `src-tauri/src/config/` | Config model, defaults, validation and loading |
 | `tests/` | Frontend tests |
 
-## Configuration
-
-Settings are stored in `%APPDATA%\Orbit\config.json`, created with defaults on
-first start. App and folder actions accept environment variables, for example
-`%USERPROFILE%\Downloads`, so a config can be shared between machines.
-
-An exported config contains everything you typed, including paste-text snippets.
-Check it before sharing.
-
-## Privacy
-
-Orbit has no telemetry and no account. What it does on your machine and network:
-
-- It installs global mouse and keyboard hooks to detect the activation trigger.
-  Keystrokes are not logged.
-- It fetches the page, icon and preview image of each website you add as an
-  action, and caches them in `%APPDATA%\Orbit\previews`.
-- Its windows load Tailwind CSS from `cdn.tailwindcss.com` and fonts from Google
-  Fonts, so those services see a request when Orbit starts.
-- Logs stay in `%APPDATA%\Orbit\logs`. They can contain action labels, website
-  addresses, app names and local paths, so check them before attaching them to an
-  issue.
+Orbit is built with [Tauri 2](https://tauri.app/), Rust and TypeScript. Don't use
+`cargo build --release` on its own: that exe expects the development server.
 
 ## License
 
 Copyright 2026 Anukul Kankarn. Licensed under the [Apache License 2.0](LICENSE).
 
-You may use, modify and redistribute Orbit, including commercially. If you
-redistribute it or a modified version, include the license, keep the copyright
-notices and the credit in [NOTICE](NOTICE), and mark the files you changed.
+You may use, change and redistribute Orbit, including commercially. If you
+redistribute it, include the license, keep the copyright notices and the credit in
+[NOTICE](NOTICE), and mark the files you changed.

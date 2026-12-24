@@ -1,0 +1,78 @@
+# Orbit
+
+[English](../README.md) | [ไทย](README.th.md) | [简体中文](README.zh-CN.md) | 日本語
+
+Orbit は Windows 用の円形メニューです。どの画面でも、設定したマウスボタンやキーを押して
+8 方向のいずれかに動かすと、その方向に割り当てた操作を実行します。
+
+<img src="images/wheel.png" alt="Terminal を選択中の Orbit のメニュー" width="480">
+
+## できること
+
+- 各方向に、Web サイト・アプリ・フォルダーを開く、ホットキーを押す、テキストを貼り付ける、のいずれかを割り当てられます。
+- 呼び出し方法は、左 + 右クリック、右ダブルクリック、中央ボタン、サイドボタン、
+  Ctrl / Alt / Shift とマウスボタンの組み合わせ、キーボードショートカットから選べます。
+  修飾キーとマウスボタンは、どちらを先に押しても動作します。
+- Hold モードはボタンを離すと実行します。Toggle モードはクリックするまで開いたままです。どちらも Esc で閉じます。
+- 特定のアプリを使っている間だけ別の操作に切り替えるプロファイルを作れます。ゲームなど、指定したアプリで Orbit を無効にすることもできます。
+
+<img src="images/actions.png" alt="Actions ページ。3x3 のグリッドに方向ごとの操作が並ぶ" width="720">
+
+<img src="images/settings.png" alt="Settings ページ。呼び出し方法、方向の数、半径、アニメーション速度を設定する" width="720">
+
+画像はサンプル設定です。アプリの表示言語は現在英語のみです。
+
+## インストール
+
+ビルド済みファイルはまだ配布していないため、ソースからビルドしてください。必要なものは次のとおりです。
+
+- Windows 10 または 11 と [WebView2 ランタイム](https://developer.microsoft.com/microsoft-edge/webview2/)
+- [Node.js](https://nodejs.org/) 20 以降
+- MSVC ツールチェーンの [Rust](https://rustup.rs/) 安定版
+- Visual Studio 2022 または Build Tools（「C++ によるデスクトップ開発」を選択）
+
+```powershell
+npm ci
+npm run build:release
+```
+
+`src-tauri\target\release\Orbit.exe` が生成されます。インストールせずにそのまま実行できます。
+Git Bash でリンクに失敗する場合は「Developer PowerShell for VS 2022」を使ってください。
+Git Bash の `link` コマンドが MSVC のリンカーより優先されるためです。
+
+ビルドしたファイルを配布するときは、必ず `build:release` を使ってください。
+Windows のユーザー名を含むローカルパスを exe から取り除きます。
+
+## 設定
+
+設定は `%APPDATA%\Orbit\config.json` に保存され、Actions ページから書き出しと読み込みができます。
+アプリとフォルダーのパスには `%USERPROFILE%\Downloads` のような環境変数を使えるので、同じ設定を複数の PC で使えます。
+
+書き出した設定には、貼り付け用テキストを含め、入力した内容がすべて入っています。共有する前に確認してください。
+
+## プライバシー
+
+Orbit にアカウント機能はなく、利用状況の収集もしません。ただし、次の点に注意してください。
+
+- 呼び出し操作を検出するため、マウスとキーボードのグローバルフックを使います。入力内容は記録しません。
+- Web サイトを追加すると、そのページ、アイコン、プレビュー画像をダウンロードし、`%APPDATA%\Orbit\previews` に保存します。
+- 画面の表示に `cdn.tailwindcss.com` の Tailwind CSS と Google Fonts を使います。
+  そのためインターネット接続が必要で、Orbit の起動時にこれらのサービスへリクエストが送られます。
+- `%APPDATA%\Orbit\logs` のログには、操作名、Web アドレス、アプリ名、ローカルパスが含まれることがあります。issue に添付する前に確認してください。
+
+## 開発
+
+```powershell
+npm run tauri dev
+npm test
+cargo test --manifest-path src-tauri/Cargo.toml
+```
+
+コードの構成は[英語版 README](../README.md#development) を参照してください。
+
+## ライセンス
+
+Copyright 2026 Anukul Kankarn. [Apache License 2.0](../LICENSE) で公開しています。
+
+商用を含め、使用、変更、再配布ができます。再配布する場合は、ライセンスを添付し、
+著作権表示と [NOTICE](../NOTICE) のクレジットを残し、変更したファイルを明示してください。
