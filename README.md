@@ -61,9 +61,7 @@ Orbit has no account and no telemetry. You should still know that:
 - It installs global mouse and keyboard hooks to notice the trigger. Keystrokes are not logged.
 - For each website you add, it downloads the page, its icon and its preview image,
   and caches them in `%APPDATA%\Orbit\previews`.
-- Its windows load Tailwind CSS from `cdn.tailwindcss.com` and fonts from Google Fonts,
-  so the interface needs an internet connection and those services see a request
-  when Orbit starts.
+- Styles and fonts are bundled, so the interface works offline.
 - Logs in `%APPDATA%\Orbit\logs` can contain action labels, website addresses, app
   names and local paths. Check them before you attach them to an issue.
 

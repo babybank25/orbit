@@ -4,50 +4,6 @@
 <meta charset="utf-8"/>
 <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
 <title>Orbit</title>
-<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
-<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200&icon_names=add,add_circle,apps,block,bolt,check_circle,content_paste,dashboard,download,error,folder_open,group_work,help,keyboard,language,orbit,radio_button_unchecked,refresh,save,search,settings,upload,verified_user&display=block" rel="stylesheet"/>
-<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet"/>
-<script id="tailwind-config">
-tailwind.config = {
-  darkMode: "class",
-  theme: {
-    extend: {
-      colors: {
-        "primary": "#409CFF",
-        "on-primary": "#FFFFFF",
-        "primary-container": "#0071E3",
-        "on-primary-container": "#FFFFFF",
-        "secondary": "#8E8E93",
-        "secondary-container": "rgba(255,255,255,0.08)",
-        "surface": "rgba(18,19,24,0.22)",
-        "surface-variant": "rgba(255,255,255,0.08)",
-        "surface-container": "rgba(255,255,255,0.07)",
-        "surface-container-low": "rgba(255,255,255,0.04)",
-        "surface-container-high": "rgba(255,255,255,0.10)",
-        "surface-container-highest": "rgba(255,255,255,0.13)",
-        "surface-bright": "rgba(255,255,255,0.10)",
-        "on-surface": "#F2F2F7",
-        "on-surface-variant": "rgba(235,235,245,0.64)",
-        "outline": "rgba(235,235,245,0.30)",
-        "outline-variant": "rgba(255,255,255,0.12)",
-        "error": "#FF453A",
-        "background": "rgba(18,19,24,0.22)",
-        "on-background": "#F2F2F7",
-        "inverse-primary": "#0071E3",
-        "tertiary": "#AEAEB2",
-        "success": "#30D158",
-      },
-      fontFamily: {
-        "sans": ["Geist", "sans-serif"],
-        "mono": ["JetBrains Mono", "monospace"],
-      },
-      fontSize: {
-        "2xs": ["11px", { lineHeight: "16px" }],
-      }
-    }
-  }
-}
-</script>
 <style>
   :root {
     --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -228,6 +184,8 @@ tailwind.config = {
   ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.18); border-radius: 99px; }
   ::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.30); }
 </style>
+<!-- After the rules above: Tailwind utilities must win over them. -->
+<link href="/src/settings.css" rel="stylesheet"/>
 <script type="module" src="/src/settings.ts" defer></script>
 </head>
 <body class="text-on-surface font-sans min-h-screen flex flex-col overflow-hidden select-none" style="height:100vh;">

@@ -1,5 +1,6 @@
-// Both pages download only the icons they name in &icon_names=. An icon that is
-// used but not listed would render as its plain text name.
+// The bundled icon fonts hold only the icons named in their CSS file. An icon that
+// is used but missing there would render as its plain text name. Nothing may load
+// from the network: the windows have to work offline.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
@@ -19,14 +20,17 @@ const assignedIcons = [...settingsTs.matchAll(/isError \? "([a-z_]+)" : "([a-z_]
 assert.equal(actionIcons.length, 5);
 
 const pages = {
-  "index.html": [...iconsIn(read("index.html")), ...actionIcons],
-  "settings.html": [...iconsIn(read("settings.html")), ...iconsIn(settingsTs), ...actionIcons, ...assignedIcons, "help"],
+  "src/icons/rounded.css": [...iconsIn(read("index.html")), ...actionIcons],
+  "src/icons/outlined.css": [...iconsIn(read("settings.html")), ...iconsIn(settingsTs), ...actionIcons, ...assignedIcons, "help"],
 };
 
 for (const [page, used] of Object.entries(pages)) {
   const listed = read(page).match(/icon_names=([a-z_,]+)/)[1].split(",");
-  assert.deepEqual(listed, [...listed].sort(), `${page}: Google Fonts needs icon_names sorted`);
-  assert.deepEqual([...new Set(used)].sort(), listed, `${page}: icon_names must match the icons in use`);
+  assert.deepEqual([...new Set(used)].sort(), listed, `${page}: update the list in scripts/update-icon-fonts.mjs and run it`);
+}
+
+for (const page of ["index.html", "settings.html"]) {
+  assert.doesNotMatch(read(page), /<(?:script|link)[^>]*(?:src|href)="https?:/, `${page}: assets must be bundled`);
 }
 
 console.log("icon subset checks passed");
