@@ -84,3 +84,11 @@ Orbit has no telemetry and no account. What it does on your machine and network:
 - Logs stay in `%APPDATA%\Orbit\logs`. They can contain action labels, website
   addresses, app names and local paths, so check them before attaching them to an
   issue.
+
+## License
+
+Copyright 2026 Anukul Kankarn. Licensed under the [Apache License 2.0](LICENSE).
+
+You may use, modify and redistribute Orbit, including commercially. If you
+redistribute it or a modified version, include the license, keep the copyright
+notices and the credit in [NOTICE](NOTICE), and mark the files you changed.
