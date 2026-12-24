@@ -657,7 +657,10 @@ function navigateTo(page: string) {
 }
 
 // ── Dashboard real data ──────────────────────────────────────────────────────
+let hookStatusRetry: number | undefined;
+
 async function renderDashboard() {
+  window.clearTimeout(hookStatusRetry);
   try {
     const status = await invoke<SystemStatus>("get_system_status");
 
@@ -674,6 +677,9 @@ async function renderDashboard() {
       } else {
         dot.className = "w-2 h-2 rounded-full bg-red-400 shadow-[0_0_6px_rgba(248,113,113,0.6)]";
         dotText.textContent = "Hook inactive";
+        // This window can load before the hook is installed, so ask again.
+        window.clearTimeout(hookStatusRetry);
+        hookStatusRetry = window.setTimeout(() => void renderDashboard(), 1000);
       }
     }
 
