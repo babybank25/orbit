@@ -1,7 +1,7 @@
 use once_cell::sync::{Lazy, OnceCell};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use tracing::{error, info};
 
@@ -10,17 +10,17 @@ use crate::config::{
     ActivationModifierKey, ActivationModifierMouse, ActivationMouseButton, ActivationMouseCombo,
     ActivationTriggerType, AppConfig,
 };
-use crate::input::{MouseButton, MouseEvent, MouseEventKind, Point};
+use crate::input::{MouseButton, MouseEvent, MouseEventKind, Point, SwallowedInputs};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MENU, VK_RCONTROL, VK_RMENU,
-    VK_RSHIFT, VK_SHIFT,
+    GetAsyncKeyState, VK_CONTROL, VK_LBUTTON, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MBUTTON, VK_MENU,
+    VK_RBUTTON, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_SHIFT, VK_XBUTTON1, VK_XBUTTON2,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetCursorPos, GetMessageW, PostThreadMessageW,
-    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT,
-    MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
+    CallNextHookEx, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics,
+    PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT,
+    MSG, MSLLHOOKSTRUCT, SM_SWAPBUTTON, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT,
     WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP,
 };
@@ -75,6 +75,7 @@ static RUNTIME_TRIGGER_CONFIG: Lazy<Mutex<RuntimeTriggerConfig>> = Lazy::new(|| 
         },
     })
 });
+static SWALLOWED: Mutex<SwallowedInputs> = Mutex::new(SwallowedInputs::new());
 static LAST_RIGHT_DOWN_MS: Lazy<Mutex<Option<u64>>> = Lazy::new(|| Mutex::new(None));
 
 static LEFT_DOWN: AtomicBool = AtomicBool::new(false);
@@ -84,6 +85,12 @@ static COMBO_CONSUMED: AtomicBool = AtomicBool::new(false);
 const MOD_CTRL: u8 = 0b001;
 const MOD_ALT: u8 = 0b010;
 const MOD_SHIFT: u8 = 0b100;
+/// Modifier bit with its left and right virtual keys.
+const MODIFIER_KEYS: [(u8, [u32; 2]); 3] = [
+    (MOD_CTRL, [VK_LCONTROL.0 as u32, VK_RCONTROL.0 as u32]),
+    (MOD_ALT, [VK_LMENU.0 as u32, VK_RMENU.0 as u32]),
+    (MOD_SHIFT, [VK_LSHIFT.0 as u32, VK_RSHIFT.0 as u32]),
+];
 const DOUBLE_CLICK_THRESHOLD_MS: u64 = 300;
 
 pub fn apply_trigger_config(config: &AppConfig) {
@@ -231,29 +238,63 @@ fn send_hook_event(event: HookEvent) {
     }
 }
 
-fn current_modifiers_mask() -> u8 {
+/// Modifiers held once the given key event has taken effect. Inside a low-level
+/// hook the system key state still describes the moment before the event.
+fn modifiers_mask_after(event: Option<(u32, bool)>, is_down: impl Fn(u32) -> bool) -> u8 {
     let mut mask = 0;
-    unsafe {
-        if key_is_down(VK_CONTROL.0 as i32)
-            || key_is_down(VK_LCONTROL.0 as i32)
-            || key_is_down(VK_RCONTROL.0 as i32)
-        {
-            mask |= MOD_CTRL;
-        }
-        if key_is_down(VK_MENU.0 as i32)
-            || key_is_down(VK_LMENU.0 as i32)
-            || key_is_down(VK_RMENU.0 as i32)
-        {
-            mask |= MOD_ALT;
-        }
-        if key_is_down(VK_SHIFT.0 as i32)
-            || key_is_down(VK_LSHIFT.0 as i32)
-            || key_is_down(VK_RSHIFT.0 as i32)
-        {
-            mask |= MOD_SHIFT;
+    for (bit, keys) in MODIFIER_KEYS {
+        let held = keys.iter().any(|vk| match event {
+            Some((event_vk, pressed)) if event_vk == *vk => pressed,
+            _ => is_down(*vk),
+        });
+        if held {
+            mask |= bit;
         }
     }
     mask
+}
+
+/// Modifier + Mouse also starts when the button is pressed first: a fresh press
+/// of the modifier completes the pair.
+fn modifier_press_completes_pair(
+    is_modifier: bool,
+    is_key_down: bool,
+    already_down: bool,
+    button_held: bool,
+    activation_active: bool,
+    overlay_active: bool,
+) -> bool {
+    is_modifier
+        && is_key_down
+        && !already_down
+        && button_held
+        && !activation_active
+        && !overlay_active
+}
+
+fn swallowed_inputs() -> MutexGuard<'static, SwallowedInputs> {
+    SWALLOWED.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Physically held, including keys the hook has hidden from the system.
+fn key_is_held(vk: u32) -> bool {
+    swallowed_inputs().is_key_swallowed(vk) || unsafe { key_is_down(vk as i32) }
+}
+
+/// Whether the system saw this button go down and not up yet. GetAsyncKeyState
+/// reports physical buttons, so honour the "switch primary button" setting.
+fn mouse_button_is_down(button: MouseButton) -> bool {
+    let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
+    let vk = match button {
+        MouseButton::Left if swapped => VK_RBUTTON,
+        MouseButton::Right if swapped => VK_LBUTTON,
+        MouseButton::Left => VK_LBUTTON,
+        MouseButton::Right => VK_RBUTTON,
+        MouseButton::Middle => VK_MBUTTON,
+        MouseButton::X1 => VK_XBUTTON1,
+        MouseButton::X2 => VK_XBUTTON2,
+    };
+    unsafe { key_is_down(vk.0 as i32) }
 }
 
 unsafe fn key_is_down(vk: i32) -> bool {
@@ -524,8 +565,9 @@ fn decide_shortcut_event(
         if shortcut_modifier_released || shortcut_key_released {
             return ShortcutEventDecision::EndActivation;
         }
-        if matches_shortcut
-            || (shortcut.modifiers != 0 && (modifiers_mask & shortcut.modifiers) != 0)
+        if is_key_down
+            && (matches_shortcut
+                || (shortcut.modifiers != 0 && (modifiers_mask & shortcut.modifiers) != 0))
         {
             return ShortcutEventDecision::BlockEvent;
         }
@@ -569,156 +611,173 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
         }
 
         if let Some((button, is_down)) = mouse_button_from_event(msg_id, ms) {
-            if should_forward_button_down(overlay_active, is_down) {
-                send_hook_event(HookEvent::Mouse(MouseEvent {
-                    kind: MouseEventKind::ButtonDown(button),
-                    x: ms.pt.x,
-                    y: ms.pt.y,
-                    timestamp_ms: ms.time as u64,
-                    injected: false,
-                }));
-            }
-            match button {
-                MouseButton::Left => {
-                    LEFT_DOWN.store(is_down, Ordering::Relaxed);
-                }
-                MouseButton::Right => {
-                    RIGHT_DOWN.store(is_down, Ordering::Relaxed);
-                }
-                _ => {}
-            }
-
-            let l_down = LEFT_DOWN.load(Ordering::Relaxed);
-            let r_down = RIGHT_DOWN.load(Ordering::Relaxed);
-
-            if !l_down && !r_down {
-                COMBO_CONSUMED.store(false, Ordering::Relaxed);
-            }
-
-            // While the overlay is up every press belongs to it (select or close).
-            // Block it before trigger matching so a repeated trigger press cannot
-            // start a fresh activation right after closing the overlay.
-            if overlay_active && is_down {
+            let block = handle_mouse_button(
+                ms,
+                msg_id,
+                button,
+                is_down,
+                runtime_config,
+                overlay_active,
+                activation_active,
+            );
+            if swallowed_inputs().on_button(button, is_down, block) {
                 return LRESULT(1);
-            }
-
-            match runtime_config.trigger_type {
-                ActivationTriggerType::MouseCombo => match runtime_config.mouse_combo {
-                    ActivationMouseCombo::LeftRightClick => {
-                        let left_down = LEFT_DOWN.load(Ordering::Relaxed);
-                        let right_down = RIGHT_DOWN.load(Ordering::Relaxed);
-                        let consumed = COMBO_CONSUMED.load(Ordering::Relaxed);
-
-                        if is_left_right_combo_start(msg_id) {
-                            if left_down && right_down && !consumed && !activation_active {
-                                info!(
-                                    "[Trigger] Left+Right detected. [leftDown={}, rightDown={}]",
-                                    left_down, right_down
-                                );
-                                COMBO_CONSUMED.store(true, Ordering::Relaxed);
-                                emit_activation_start_from_point(ms.pt);
-                                return LRESULT(1);
-                            }
-                        } else if is_left_right_combo_end(msg_id) && activation_active {
-                            emit_activation_end();
-                            // Let the UP event pass through to prevent stuck OS mouse states
-                        }
-                    }
-                    ActivationMouseCombo::MiddleMouse => {
-                        if button == MouseButton::Middle {
-                            if is_down && !activation_active {
-                                emit_activation_start_from_point(ms.pt);
-                                return LRESULT(1);
-                            } else if !is_down && activation_active {
-                                emit_activation_end();
-                            }
-                        }
-                    }
-                    ActivationMouseCombo::MouseButton4 => {
-                        if button == MouseButton::X1 {
-                            if is_down && !activation_active {
-                                emit_activation_start_from_point(ms.pt);
-                                return LRESULT(1);
-                            } else if !is_down && activation_active {
-                                emit_activation_end();
-                            }
-                        }
-                    }
-                    ActivationMouseCombo::MouseButton5 => {
-                        if button == MouseButton::X2 {
-                            if is_down && !activation_active {
-                                emit_activation_start_from_point(ms.pt);
-                                return LRESULT(1);
-                            } else if !is_down && activation_active {
-                                emit_activation_end();
-                            }
-                        }
-                    }
-                    ActivationMouseCombo::DoubleRightClick => {
-                        if button == MouseButton::Right && is_down {
-                            let mut guard = LAST_RIGHT_DOWN_MS.lock().ok();
-                            if let Some(last) = guard.as_deref_mut().and_then(|slot| slot.as_mut())
-                            {
-                                if ms.time as u64 - *last <= DOUBLE_CLICK_THRESHOLD_MS
-                                    && !activation_active
-                                {
-                                    emit_activation_start_from_point(ms.pt);
-                                    **guard.as_mut().unwrap() = None;
-                                    return LRESULT(1);
-                                }
-                            }
-                            if let Some(slot) = guard.as_deref_mut() {
-                                *slot = Some(ms.time as u64);
-                            }
-                        } else if button == MouseButton::Right && !is_down && activation_active {
-                            emit_activation_end();
-                        }
-                    }
-                },
-                ActivationTriggerType::ModifierMouse => {
-                    let modifiers_mask = current_modifiers_mask();
-                    let button_matches =
-                        configured_modifier_mouse_button(runtime_config.modifier_mouse) == button;
-                    match decide_modifier_mouse_event(
-                        is_down,
-                        matches_modifier_button(
-                            runtime_config.modifier_mouse,
-                            modifiers_mask,
-                            button,
-                        ),
-                        button_matches,
-                        activation_active,
-                        overlay_active,
-                    ) {
-                        MouseEventDecision::StartActivation => {
-                            emit_activation_start_from_point(ms.pt);
-                            return LRESULT(1);
-                        }
-                        MouseEventDecision::EndActivation => {
-                            emit_activation_end();
-                        }
-                        MouseEventDecision::BlockEvent => {
-                            return LRESULT(1);
-                        }
-                        MouseEventDecision::PassThrough => {}
-                    }
-                }
-                ActivationTriggerType::KeyboardShortcut => {}
-            }
-
-            if overlay_active || activation_active {
-                let is_up_event = msg_id == WM_LBUTTONUP
-                    || msg_id == WM_RBUTTONUP
-                    || msg_id == WM_MBUTTONUP
-                    || msg_id == WM_XBUTTONUP;
-                if !is_up_event {
-                    return LRESULT(1);
-                }
             }
         }
     }
 
     CallNextHookEx(HHOOK(std::ptr::null_mut()), code, wparam, lparam)
+}
+
+/// Runs the trigger logic for a button event; returns whether a press should be
+/// hidden from other apps.
+fn handle_mouse_button(
+    ms: &MSLLHOOKSTRUCT,
+    msg_id: u32,
+    button: MouseButton,
+    is_down: bool,
+    runtime_config: RuntimeTriggerConfig,
+    overlay_active: bool,
+    activation_active: bool,
+) -> bool {
+    if should_forward_button_down(overlay_active, is_down) {
+        send_hook_event(HookEvent::Mouse(MouseEvent {
+            kind: MouseEventKind::ButtonDown(button),
+            x: ms.pt.x,
+            y: ms.pt.y,
+            timestamp_ms: ms.time as u64,
+            injected: false,
+        }));
+    }
+    match button {
+        MouseButton::Left => {
+            LEFT_DOWN.store(is_down, Ordering::Relaxed);
+        }
+        MouseButton::Right => {
+            RIGHT_DOWN.store(is_down, Ordering::Relaxed);
+        }
+        _ => {}
+    }
+
+    let l_down = LEFT_DOWN.load(Ordering::Relaxed);
+    let r_down = RIGHT_DOWN.load(Ordering::Relaxed);
+
+    if !l_down && !r_down {
+        COMBO_CONSUMED.store(false, Ordering::Relaxed);
+    }
+
+    // While the overlay is up every press belongs to it (select or close).
+    // Block it before trigger matching so a repeated trigger press cannot
+    // start a fresh activation right after closing the overlay.
+    if overlay_active && is_down {
+        return true;
+    }
+
+    match runtime_config.trigger_type {
+        ActivationTriggerType::MouseCombo => match runtime_config.mouse_combo {
+            ActivationMouseCombo::LeftRightClick => {
+                let left_down = LEFT_DOWN.load(Ordering::Relaxed);
+                let right_down = RIGHT_DOWN.load(Ordering::Relaxed);
+                let consumed = COMBO_CONSUMED.load(Ordering::Relaxed);
+
+                if is_left_right_combo_start(msg_id) {
+                    if left_down && right_down && !consumed && !activation_active {
+                        info!(
+                            "[Trigger] Left+Right detected. [leftDown={}, rightDown={}]",
+                            left_down, right_down
+                        );
+                        COMBO_CONSUMED.store(true, Ordering::Relaxed);
+                        emit_activation_start_from_point(ms.pt);
+                        return true;
+                    }
+                } else if is_left_right_combo_end(msg_id) && activation_active {
+                    emit_activation_end();
+                    // mouse_proc decides whether the release is hidden (see SwallowedInputs)
+                }
+            }
+            ActivationMouseCombo::MiddleMouse => {
+                if button == MouseButton::Middle {
+                    if is_down && !activation_active {
+                        emit_activation_start_from_point(ms.pt);
+                        return true;
+                    } else if !is_down && activation_active {
+                        emit_activation_end();
+                    }
+                }
+            }
+            ActivationMouseCombo::MouseButton4 => {
+                if button == MouseButton::X1 {
+                    if is_down && !activation_active {
+                        emit_activation_start_from_point(ms.pt);
+                        return true;
+                    } else if !is_down && activation_active {
+                        emit_activation_end();
+                    }
+                }
+            }
+            ActivationMouseCombo::MouseButton5 => {
+                if button == MouseButton::X2 {
+                    if is_down && !activation_active {
+                        emit_activation_start_from_point(ms.pt);
+                        return true;
+                    } else if !is_down && activation_active {
+                        emit_activation_end();
+                    }
+                }
+            }
+            ActivationMouseCombo::DoubleRightClick => {
+                if button == MouseButton::Right && is_down {
+                    let mut guard = LAST_RIGHT_DOWN_MS.lock().ok();
+                    if let Some(last) = guard.as_deref_mut().and_then(|slot| slot.as_mut())
+                    {
+                        if ms.time as u64 - *last <= DOUBLE_CLICK_THRESHOLD_MS
+                            && !activation_active
+                        {
+                            emit_activation_start_from_point(ms.pt);
+                            **guard.as_mut().unwrap() = None;
+                            return true;
+                        }
+                    }
+                    if let Some(slot) = guard.as_deref_mut() {
+                        *slot = Some(ms.time as u64);
+                    }
+                } else if button == MouseButton::Right && !is_down && activation_active {
+                    emit_activation_end();
+                }
+            }
+        },
+        ActivationTriggerType::ModifierMouse => {
+            let modifiers_mask = modifiers_mask_after(None, key_is_held);
+            let button_matches =
+                configured_modifier_mouse_button(runtime_config.modifier_mouse) == button;
+            match decide_modifier_mouse_event(
+                is_down,
+                matches_modifier_button(
+                    runtime_config.modifier_mouse,
+                    modifiers_mask,
+                    button,
+                ),
+                button_matches,
+                activation_active,
+                overlay_active,
+            ) {
+                MouseEventDecision::StartActivation => {
+                    emit_activation_start_from_point(ms.pt);
+                    return true;
+                }
+                MouseEventDecision::EndActivation => {
+                    emit_activation_end();
+                }
+                MouseEventDecision::BlockEvent => {
+                    return true;
+                }
+                MouseEventDecision::PassThrough => {}
+            }
+        }
+        ActivationTriggerType::KeyboardShortcut => {}
+    }
+
+    is_down && (overlay_active || activation_active)
 }
 
 unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -740,55 +799,84 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
         }
 
         let vk = kb.vkCode;
-
-        if is_dismiss_key(OVERLAY_ACTIVE.load(Ordering::Relaxed), vk, is_key_down) {
-            send_hook_event(HookEvent::Dismiss);
+        let known_down = key_is_down(vk as i32);
+        let block = handle_key(vk, is_key_down, known_down, runtime_config);
+        if swallowed_inputs().on_key(vk, is_key_down, known_down, block) {
             return LRESULT(1);
-        }
-
-        if runtime_config.trigger_type == ActivationTriggerType::ModifierMouse {
-            if is_key_up
-                && ACTIVATION_ACTIVE.load(Ordering::Relaxed)
-                && is_configured_modifier_key(runtime_config.modifier_mouse.modifier, vk)
-            {
-                emit_activation_end();
-            }
-            return CallNextHookEx(HHOOK(std::ptr::null_mut()), code, wparam, lparam);
-        }
-
-        if runtime_config.trigger_type != ActivationTriggerType::KeyboardShortcut {
-            return CallNextHookEx(HHOOK(std::ptr::null_mut()), code, wparam, lparam);
-        }
-
-        let shortcut = runtime_config.shortcut;
-        let modifiers_mask = current_modifiers_mask();
-        let activation_active = ACTIVATION_ACTIVE.load(Ordering::Relaxed);
-
-        match decide_shortcut_event(
-            shortcut,
-            modifiers_mask,
-            vk,
-            is_key_down,
-            is_key_up,
-            activation_active,
-        ) {
-            ShortcutEventDecision::StartActivation => {
-                emit_activation_start_from_cursor();
-                return LRESULT(1);
-            }
-            ShortcutEventDecision::EndActivation => {
-                append_runtime_trace("hook.shortcut.end");
-                emit_activation_end();
-                return CallNextHookEx(HHOOK(std::ptr::null_mut()), code, wparam, lparam);
-            }
-            ShortcutEventDecision::BlockEvent => {
-                return LRESULT(1);
-            }
-            ShortcutEventDecision::PassThrough => {}
         }
     }
 
     CallNextHookEx(HHOOK(std::ptr::null_mut()), code, wparam, lparam)
+}
+
+/// Runs the trigger logic for a key event; returns whether a press should be
+/// hidden from other apps. `known_down` is the system key state before the event.
+fn handle_key(
+    vk: u32,
+    is_key_down: bool,
+    known_down: bool,
+    runtime_config: RuntimeTriggerConfig,
+) -> bool {
+    let is_swallowed = swallowed_inputs().is_key_swallowed(vk);
+    if is_key_down && is_swallowed {
+        // Auto-repeat of a press Orbit already used: it must not type into the
+        // app or reopen the wheel.
+        return true;
+    }
+
+    let overlay_active = OVERLAY_ACTIVE.load(Ordering::Relaxed);
+    let activation_active = ACTIVATION_ACTIVE.load(Ordering::Relaxed);
+
+    if is_dismiss_key(overlay_active, vk, is_key_down) {
+        send_hook_event(HookEvent::Dismiss);
+        return true;
+    }
+
+    match runtime_config.trigger_type {
+        ActivationTriggerType::MouseCombo => false,
+        ActivationTriggerType::ModifierMouse => {
+            let modifier_mouse = runtime_config.modifier_mouse;
+            let is_modifier = is_configured_modifier_key(modifier_mouse.modifier, vk);
+            if modifier_press_completes_pair(
+                is_modifier,
+                is_key_down,
+                known_down,
+                mouse_button_is_down(configured_modifier_mouse_button(modifier_mouse)),
+                activation_active,
+                overlay_active,
+            ) {
+                emit_activation_start_from_cursor();
+                return true;
+            }
+            if !is_key_down && activation_active && is_modifier {
+                emit_activation_end();
+            }
+            false
+        }
+        ActivationTriggerType::KeyboardShortcut => {
+            let modifiers_mask = modifiers_mask_after(Some((vk, is_key_down)), key_is_held);
+            match decide_shortcut_event(
+                runtime_config.shortcut,
+                modifiers_mask,
+                vk,
+                is_key_down,
+                !is_key_down,
+                activation_active,
+            ) {
+                ShortcutEventDecision::StartActivation => {
+                    emit_activation_start_from_cursor();
+                    true
+                }
+                ShortcutEventDecision::EndActivation => {
+                    append_runtime_trace("hook.shortcut.end");
+                    emit_activation_end();
+                    false
+                }
+                ShortcutEventDecision::BlockEvent => true,
+                ShortcutEventDecision::PassThrough => false,
+            }
+        }
+    }
 }
 
 fn is_left_right_combo_start(msg_id: u32) -> bool {
@@ -901,6 +989,60 @@ mod tests {
 
         assert_eq!(
             decide_shortcut_event(shortcut, MOD_CTRL, 0x41, true, false, false),
+            ShortcutEventDecision::PassThrough
+        );
+    }
+
+    const LCTRL: u32 = VK_LCONTROL.0 as u32;
+    const RCTRL: u32 = VK_RCONTROL.0 as u32;
+
+    #[test]
+    fn modifier_after_button_starts_activation() {
+        assert!(modifier_press_completes_pair(true, true, false, true, false, false));
+    }
+
+    #[test]
+    fn modifier_after_button_needs_a_fresh_press_of_the_right_key() {
+        // Wrong key, key release, auto-repeat, button not held.
+        assert!(!modifier_press_completes_pair(false, true, false, true, false, false));
+        assert!(!modifier_press_completes_pair(true, false, false, true, false, false));
+        assert!(!modifier_press_completes_pair(true, true, true, true, false, false));
+        assert!(!modifier_press_completes_pair(true, true, false, false, false, false));
+        // Already activated, or the wheel is open.
+        assert!(!modifier_press_completes_pair(true, true, false, true, true, false));
+        assert!(!modifier_press_completes_pair(true, true, false, true, false, true));
+    }
+
+    #[test]
+    fn modifiers_mask_counts_the_key_being_pressed() {
+        assert_eq!(modifiers_mask_after(Some((LCTRL, true)), |_| false), MOD_CTRL);
+    }
+
+    #[test]
+    fn modifiers_mask_drops_the_key_being_released() {
+        assert_eq!(modifiers_mask_after(Some((LCTRL, false)), |vk| vk == LCTRL), 0);
+        // The other Ctrl is still held.
+        assert_eq!(
+            modifiers_mask_after(Some((LCTRL, false)), |vk| vk == LCTRL || vk == RCTRL),
+            MOD_CTRL
+        );
+    }
+
+    #[test]
+    fn releasing_the_modifier_first_ends_the_shortcut() {
+        let shortcut = ShortcutConfig { modifiers: MOD_CTRL, key_vk: 0x20 };
+        let mask = modifiers_mask_after(Some((LCTRL, false)), |vk| vk == LCTRL);
+        assert_eq!(
+            decide_shortcut_event(shortcut, mask, LCTRL, false, true, true),
+            ShortcutEventDecision::EndActivation
+        );
+    }
+
+    #[test]
+    fn key_releases_are_never_blocked_by_an_active_shortcut() {
+        let shortcut = ShortcutConfig { modifiers: MOD_CTRL, key_vk: 0x20 };
+        assert_eq!(
+            decide_shortcut_event(shortcut, MOD_CTRL, 0x41, false, true, true),
             ShortcutEventDecision::PassThrough
         );
     }

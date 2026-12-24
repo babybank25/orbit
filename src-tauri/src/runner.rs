@@ -167,6 +167,34 @@ fn expand_env_vars(value: &str, lookup: impl Fn(&str) -> Option<String>) -> Stri
     expanded
 }
 
+/// Modifier keys the user still holds (often the trigger itself) that are not
+/// part of the hotkey and would turn it into a different one.
+fn modifiers_to_release(wanted: &[String], is_down: impl Fn(u16) -> bool) -> Vec<u16> {
+    // Left and right virtual keys of each modifier.
+    const KEYS: [(&str, [u16; 2]); 4] = [
+        ("ctrl", [0xA2, 0xA3]),
+        ("alt", [0xA4, 0xA5]),
+        ("shift", [0xA0, 0xA1]),
+        ("win", [0x5B, 0x5C]),
+    ];
+    KEYS.iter()
+        .filter(|(name, _)| !wanted.iter().any(|token| token == name))
+        .flat_map(|(_, keys)| *keys)
+        .filter(|vk| is_down(*vk))
+        .collect()
+}
+
+#[cfg(target_os = "windows")]
+fn release_held_modifiers(enigo: &mut enigo::Enigo, wanted: &[String]) {
+    use enigo::{Key, KeyboardControllable};
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+
+    let is_down = |vk: u16| unsafe { GetAsyncKeyState(vk as i32) as u16 & 0x8000 != 0 };
+    for vk in modifiers_to_release(wanted, is_down) {
+        enigo.key_up(Key::Raw(vk));
+    }
+}
+
 fn run_open_target(value: &str) -> Result<(), String> {
     open::that(value).map_err(|e| format!("Open failed for {}: {}", value, e))
 }
@@ -185,6 +213,7 @@ fn run_hotkey(value: &str) -> Result<(), String> {
     let key = parse_enigo_key(&parsed.key)?;
 
     let mut enigo = Enigo::new();
+    release_held_modifiers(&mut enigo, &parsed.modifiers);
     for modifier in &modifiers {
         enigo.key_down(*modifier);
     }
@@ -214,6 +243,7 @@ fn run_paste_text(value: &str) -> Result<(), String> {
     drop(clipboard);
 
     let mut enigo = Enigo::new();
+    release_held_modifiers(&mut enigo, &["ctrl".to_string()]);
     enigo.key_down(Key::Control);
     enigo.key_click(Key::V);
     enigo.key_up(Key::Control);
@@ -278,6 +308,15 @@ mod tests {
 
         assert_eq!(parsed.modifiers, vec!["ctrl", "shift"]);
         assert_eq!(parsed.key, "p");
+    }
+
+    #[test]
+    fn hotkey_releases_held_modifiers_it_does_not_use() {
+        let ctrl = vec!["ctrl".to_string()];
+        // Left Alt is still held from the trigger; left Ctrl belongs to the hotkey.
+        let held = |vk: u16| vk == 0xA4 || vk == 0xA2;
+        assert_eq!(modifiers_to_release(&ctrl, held), vec![0xA4]);
+        assert!(modifiers_to_release(&ctrl, |_| false).is_empty());
     }
 
     #[test]
