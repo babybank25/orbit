@@ -26,9 +26,15 @@ The screenshots use a sample configuration.
 
 ## Install
 
-There is no packaged download yet, so build it from source. You need:
+Download the zip from the [latest release](https://github.com/babybank25/orbit/releases/latest), extract it
+and run `Orbit.exe`. It needs 64-bit Windows 10 or 11 with the
+[WebView2 runtime](https://developer.microsoft.com/microsoft-edge/webview2/), and no installer.
+The exe is not code-signed, so Windows SmartScreen may warn you the first time.
 
-- Windows 10 or 11 with the [WebView2 runtime](https://developer.microsoft.com/microsoft-edge/webview2/)
+### Build from source
+
+You also need:
+
 - [Node.js](https://nodejs.org/) 20 or later
 - Stable [Rust](https://rustup.rs/) with the MSVC toolchain
 - Visual Studio 2022 or its Build Tools, with "Desktop development with C++"

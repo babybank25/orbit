@@ -25,9 +25,14 @@ Orbit คือเมนูวงกลมสำหรับ Windows กดป�
 
 ## ติดตั้ง
 
-ตอนนี้ยังไม่มีไฟล์สำเร็จรูปให้ดาวน์โหลด ต้อง build เอง โดยต้องมี
+ดาวน์โหลดไฟล์ zip จาก [release ล่าสุด](https://github.com/babybank25/orbit/releases/latest) แตกไฟล์แล้วเปิด `Orbit.exe` ได้เลย ไม่ต้องติดตั้ง
+ใช้ได้บน Windows 10 หรือ 11 แบบ 64-bit ที่มี [WebView2 runtime](https://developer.microsoft.com/microsoft-edge/webview2/)
+ไฟล์ exe ยังไม่ได้เซ็นรับรอง Windows SmartScreen อาจเตือนเมื่อเปิดครั้งแรก
 
-- Windows 10 หรือ 11 พร้อม [WebView2 runtime](https://developer.microsoft.com/microsoft-edge/webview2/)
+### Build จากซอร์สโค้ด
+
+ต้องมีเพิ่มดังนี้
+
 - [Node.js](https://nodejs.org/) 20 ขึ้นไป
 - [Rust](https://rustup.rs/) รุ่น stable ที่ใช้ MSVC toolchain
 - Visual Studio 2022 หรือ Build Tools ที่ติดตั้ง "Desktop development with C++"

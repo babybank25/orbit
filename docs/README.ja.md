@@ -24,9 +24,14 @@ Orbit は Windows 用の円形メニューです。どの画面でも、設定�
 
 ## インストール
 
-ビルド済みファイルはまだ配布していないため、ソースからビルドしてください。必要なものは次のとおりです。
+[最新リリース](https://github.com/babybank25/orbit/releases/latest)から zip をダウンロードし、展開して `Orbit.exe` を実行します。インストールは不要です。
+64 ビット版の Windows 10 または 11 と [WebView2 ランタイム](https://developer.microsoft.com/microsoft-edge/webview2/)が必要です。
+exe にはコード署名がないため、初回起動時に Windows SmartScreen の警告が表示されることがあります。
 
-- Windows 10 または 11 と [WebView2 ランタイム](https://developer.microsoft.com/microsoft-edge/webview2/)
+### ソースからビルドする
+
+さらに次のものが必要です。
+
 - [Node.js](https://nodejs.org/) 20 以降
 - MSVC ツールチェーンの [Rust](https://rustup.rs/) 安定版
 - Visual Studio 2022 または Build Tools（「C++ によるデスクトップ開発」を選択）

@@ -23,9 +23,14 @@ Orbit 就会执行该方向上的操作。
 
 ## 安装
 
-目前没有现成的安装包，需要自行构建。准备以下环境：
+从[最新版本](https://github.com/babybank25/orbit/releases/latest)下载 zip，解压后运行 `Orbit.exe` 即可，无需安装。
+需要 64 位 Windows 10 或 11，并安装 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。
+exe 没有代码签名，首次运行时 Windows SmartScreen 可能会发出警告。
 
-- Windows 10 或 11，并安装 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)
+### 从源码构建
+
+还需要以下环境：
+
 - [Node.js](https://nodejs.org/) 20 或更高版本
 - 使用 MSVC 工具链的 [Rust](https://rustup.rs/) 稳定版
 - Visual Studio 2022 或 Build Tools，并勾选“使用 C++ 的桌面开发”
