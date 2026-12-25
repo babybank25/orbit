@@ -10,7 +10,8 @@
     /*
      * Matte glass overlay. The overlay window is transparent and WebView2 cannot
      * see the desktop behind it, so backdrop-filter would blur nothing: the glass
-     * is built from a translucent graphite fill, grain, hairlines and highlights.
+     * is built from a graphite fill, grain, hairlines and highlights. The fill is
+     * nearly opaque: whatever is behind stays sharp and would run into the labels.
      */
     :root {
       /* Set by main.ts applyOverlaySettings() from config */
@@ -61,19 +62,14 @@
       overflow: visible;
       pointer-events: none;
       will-change: transform, opacity;
-      animation: menuIn var(--anim-speed, 120ms) var(--ease-out) both;
     }
+
+    #menu.opening { animation: menuIn var(--anim-speed, 120ms) var(--ease-out) both; }
+    #menu.is-hidden { visibility: hidden; }
 
     @keyframes menuIn {
       from { transform: scale(0.9); opacity: 0; }
       to   { transform: scale(1);   opacity: 1; }
-    }
-
-    #menu.closing { animation: menuOut 120ms var(--ease-out) both; }
-
-    @keyframes menuOut {
-      from { transform: scale(1);    opacity: 1; }
-      to   { transform: scale(0.96); opacity: 0; }
     }
 
     /* ── Glass ring ─────────────────────────────────────────────────────── */
@@ -88,7 +84,7 @@
       background:
         var(--grain),
         radial-gradient(120% 70% at 50% 0%, rgba(255,255,255,0.20), transparent 55%),
-        radial-gradient(circle at 50% 50%, rgba(60,62,72,0.30), rgba(24,25,32,0.52) 74%);
+        radial-gradient(circle at 50% 50%, rgba(44,46,55,0.86), rgba(24,25,32,0.92) 74%);
       border: 1px solid var(--hairline);
       box-shadow:
         inset 0 1px 0 rgba(255,255,255,0.32),
@@ -191,39 +187,39 @@
       left: 50%;
       transform: translateX(-50%);
       max-width: 70px;
-      font-size: 9.5px;
+      font-size: 10.5px;
+      line-height: 1.35; /* room for Thai vowels and tone marks */
       font-weight: 600;
-      letter-spacing: 0.02em;
       text-align: center;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-      color: var(--text-3);
+      color: var(--text-2);
       transition: opacity var(--anim-speed, 120ms) var(--ease-out);
     }
 
-    .radial-item.is-hovered,
-    .radial-item.selected {
+    .radial-item.is-hovered {
       color: var(--text-1);
       transform: translate(calc(-50% + var(--tx, 0px)), calc(-50% + var(--ty, 0px))) scale(1.08);
     }
 
-    .radial-item.is-hovered .msr,
-    .radial-item.selected .msr {
+    .radial-item.is-hovered .msr {
       font-variation-settings: "FILL" 1, "wght" 450, "GRAD" 0;
       filter: drop-shadow(0 2px 6px rgba(0,0,0,0.35));
     }
 
-    /* The hub preview names the slot; ring labels step back meanwhile. */
-    #menu.has-preview .item-label { opacity: 0; }
+    /* The hub names the selected slot, whose label would sit under the lens. The
+       others step back but stay readable while the user looks for a slot. */
+    #menu.has-preview .item-label { opacity: 0.6; }
+    #menu.has-preview .radial-item.is-hovered .item-label { opacity: 0; }
 
     /* ── Center hub: cancel zone + preview ─────────────────────────────── */
     .hub {
       position: absolute;
       top: 50%;
       left: 50%;
-      width: 64px;
-      height: 64px;
+      width: 72px;
+      height: 72px;
       transform: translate(-50%, -50%);
       border-radius: 50%;
       display: flex;
@@ -258,7 +254,7 @@
       flex-direction: column;
       align-items: center;
       gap: 1px;
-      color: var(--text-3);
+      color: var(--text-2);
     }
 
     .hub-idle .msr {
@@ -266,12 +262,25 @@
       font-variation-settings: "FILL" 0, "wght" 300;
     }
 
-    .hub-idle span:last-child {
-      font-size: 7.5px;
+    #hub-idle-title,
+    #hub-idle-hint {
+      max-width: 60px;
+      line-height: 1.2;
+    }
+
+    #hub-idle-title {
+      font-size: 10.5px;
+      line-height: 1.35;
+      font-weight: 700;
+      color: var(--text-1);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    #hub-idle-hint {
+      font-size: 8.5px;
       font-weight: 600;
-      letter-spacing: 0.04em;
-      line-height: 1.15;
-      text-transform: uppercase;
     }
 
     .hub-preview {
@@ -300,18 +309,19 @@
       height: 24px;
       object-fit: contain;
       border-radius: 6px;
-      filter: drop-shadow(0 1px 2px rgba(0,0,0,0.35));
+      /* The light edge keeps black logos (GitHub) visible on the dark glass. */
+      filter: drop-shadow(0 0 1px rgba(255,255,255,0.75)) drop-shadow(0 0 0.5px rgba(255,255,255,0.75));
       transition: transform var(--anim-speed, 120ms) var(--ease-out);
     }
 
-    .radial-item.is-hovered .site-icon,
-    .radial-item.selected .site-icon { transform: scale(1.06); }
+    .radial-item.is-hovered .site-icon { transform: scale(1.06); }
 
     #hub-favicon {
       width: 26px;
       height: 26px;
       object-fit: contain;
       border-radius: 7px;
+      filter: drop-shadow(0 0 1px rgba(255,255,255,0.75)) drop-shadow(0 0 0.5px rgba(255,255,255,0.75));
     }
 
     /* og:image fills the hub behind the text, dimmed for legibility. */
@@ -374,7 +384,7 @@
 
     /* ── Accessibility: respect user's motion preferences ──────────────── */
     @media (prefers-reduced-motion: reduce) {
-      #menu, .hub-preview, #menu.opening .radial-item { animation: none !important; }
+      #menu.opening, .hub-preview, #menu.opening .radial-item { animation: none !important; }
       .radial-item, .radial-item .msr, .radial-item .item-label, #lens, .hub {
         transition: none !important;
       }
@@ -383,13 +393,14 @@
 </head>
 <body>
   <div id="scene">
-    <div id="menu">
+    <div id="menu" class="is-hidden">
       <div class="ring"></div>
       <div id="lens"></div>
       <div class="hub" id="hub">
         <div class="hub-idle" id="hub-idle">
-          <span class="msr material-symbols-rounded">close</span>
-          <span id="hub-idle-text">Release<br/>to cancel</span>
+          <span class="msr material-symbols-rounded" id="hub-idle-icon">close</span>
+          <span id="hub-idle-title" hidden></span>
+          <span id="hub-idle-hint"></span>
         </div>
         <div class="hub-backdrop" id="hub-backdrop"></div>
         <div class="hub-preview" id="hub-preview" hidden>

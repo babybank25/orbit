@@ -11,7 +11,8 @@ move towards one of eight directions, and Orbit runs what you put there.
 
 - Each direction opens a website, an app or a folder, presses a hotkey, or pastes text.
   It can also change the volume, control media, take a screenshot or lock the PC.
-- A group opens a second wheel: rest on it in Hold mode, click it in Toggle mode.
+- A group opens a second wheel: rest on it in Hold mode, click it in Toggle mode. The centre of its wheel leads back.
+- Volume and track slots keep a Toggle wheel open, so you can press them again. Hold the button or scroll over a volume slot to keep adjusting.
 - One direction can run up to ten steps in order, such as opening everything for a project.
 - Pasted text can contain `{date}`, `{time}` and `{clipboard}`.
 - The trigger can be left + right click, a double right click, the middle or side

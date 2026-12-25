@@ -12,7 +12,8 @@ pub enum MouseEventKind {
     ButtonDown(MouseButton),
     ButtonUp(MouseButton),
     Move,
-    Wheel,
+    /// 120 per notch, positive away from the user; touchpads send fractions.
+    Wheel { delta: i32 },
 }
 
 #[derive(Debug, Clone, Copy)]

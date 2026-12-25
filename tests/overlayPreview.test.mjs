@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { hubViewFor } from "../.tmp/overlay-preview/overlayPreview.js";
+import { hubIdleViewFor, hubViewFor } from "../.tmp/overlay-preview/overlayPreview.js";
 
 assert.deepEqual(hubViewFor(null), { mode: "idle" });
 
@@ -34,5 +34,17 @@ assert.equal(yt.image, "C:/p/1-image.jpg");
 const plain = hubViewFor({ label: "K", icon: "keyboard", action_type: "hotkey", detail: "ctrl+k" });
 assert.equal(plain.favicon, null);
 assert.equal(plain.image, null);
+
+// The empty hub says what the centre does.
+assert.deepEqual(hubIdleViewFor({ toggle_mode: true }), { icon: "close", title: "", hint: "Click to close" });
+assert.deepEqual(hubIdleViewFor({ toggle_mode: false }), { icon: "close", title: "", hint: "Release to cancel" });
+assert.deepEqual(
+  hubIdleViewFor({ toggle_mode: true, group_label: "Sound" }),
+  { icon: "back", title: "Sound", hint: "Click to go back" },
+);
+assert.deepEqual(
+  hubIdleViewFor({ toggle_mode: false, group_label: "Sound" }),
+  { icon: "back", title: "Sound", hint: "Rest to go back" },
+);
 
 console.log("overlay preview checks passed");

@@ -11,7 +11,10 @@ use crate::config::{
     ActivationTriggerType, AppConfig, TriggerType,
 };
 use crate::input::{MouseButton, MouseEvent, MouseEventKind, Point, SwallowedInputs};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_CONTROL, VK_LBUTTON, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MBUTTON, VK_MENU,
@@ -479,6 +482,24 @@ fn is_configured_modifier_key(config: ActivationModifierKey, vk: u32) -> bool {
     }
 }
 
+/// A low-level hook reports where a move would go, which can be past the edge of
+/// the screen. `monitor` is left, top, right, bottom.
+fn clamp_to_monitor(at: (i32, i32), monitor: (i32, i32, i32, i32)) -> (i32, i32) {
+    let (left, top, right, bottom) = monitor;
+    (at.0.clamp(left, right - 1), at.1.clamp(top, bottom - 1))
+}
+
+/// Where the cursor ends up after a move to `pt`.
+fn position_on_screen(pt: POINT) -> (i32, i32) {
+    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let known = unsafe { GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mut info) };
+    if !known.as_bool() {
+        return (pt.x, pt.y);
+    }
+    let RECT { left, top, right, bottom } = info.rcMonitor;
+    clamp_to_monitor((pt.x, pt.y), (left, top, right, bottom))
+}
+
 fn hiword(value: u32) -> u32 {
     (value >> 16) & 0xFFFF
 }
@@ -542,10 +563,18 @@ fn alt_tap_step(
     }
 }
 
-/// While the overlay is visible every button-down is reported to the trigger
-/// loop as an escape (the event itself stays blocked by the caller).
-pub(crate) fn should_forward_button_down(overlay_active: bool, is_down: bool) -> bool {
-    overlay_active && is_down
+/// While the overlay is visible the trigger loop hears about every press (it
+/// selects or closes) and every release (it ends a held volume button).
+fn button_event_to_forward(
+    overlay_active: bool,
+    button: MouseButton,
+    is_down: bool,
+) -> Option<MouseEventKind> {
+    overlay_active.then_some(if is_down {
+        MouseEventKind::ButtonDown(button)
+    } else {
+        MouseEventKind::ButtonUp(button)
+    })
 }
 
 fn decide_modifier_mouse_event(
@@ -624,10 +653,11 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
 
         if msg_id == WM_MOUSEMOVE {
             if overlay_active || activation_active {
+                let (x, y) = position_on_screen(ms.pt);
                 send_hook_event(HookEvent::Mouse(MouseEvent {
                     kind: MouseEventKind::Move,
-                    x: ms.pt.x,
-                    y: ms.pt.y,
+                    x,
+                    y,
                     timestamp_ms: ms.time as u64,
                     injected: false,
                 }));
@@ -636,6 +666,15 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
         }
 
         if msg_id == WM_MOUSEWHEEL && (overlay_active || activation_active) {
+            // The high word is a signed distance.
+            let delta = i32::from(hiword(ms.mouseData) as u16 as i16);
+            send_hook_event(HookEvent::Mouse(MouseEvent {
+                kind: MouseEventKind::Wheel { delta },
+                x: ms.pt.x,
+                y: ms.pt.y,
+                timestamp_ms: ms.time as u64,
+                injected: false,
+            }));
             return LRESULT(1);
         }
 
@@ -672,9 +711,9 @@ fn handle_mouse_button(
     if is_down {
         ALT_TAP_ARMED.store(false, Ordering::Relaxed);
     }
-    if should_forward_button_down(overlay_active, is_down) {
+    if let Some(kind) = button_event_to_forward(overlay_active, button, is_down) {
         send_hook_event(HookEvent::Mouse(MouseEvent {
-            kind: MouseEventKind::ButtonDown(button),
+            kind,
             x: ms.pt.x,
             y: ms.pt.y,
             timestamp_ms: ms.time as u64,
@@ -969,11 +1008,12 @@ mod tests {
     }
 
     #[test]
-    fn button_down_forwarded_only_while_overlay_visible() {
-        assert!(should_forward_button_down(true, true));
-        assert!(!should_forward_button_down(false, true));
-        assert!(!should_forward_button_down(true, false));
-        assert!(!should_forward_button_down(false, false));
+    fn button_events_are_forwarded_only_while_overlay_visible() {
+        let left = MouseButton::Left;
+        assert_eq!(button_event_to_forward(true, left, true), Some(MouseEventKind::ButtonDown(left)));
+        assert_eq!(button_event_to_forward(true, left, false), Some(MouseEventKind::ButtonUp(left)));
+        assert_eq!(button_event_to_forward(false, left, true), None);
+        assert_eq!(button_event_to_forward(false, left, false), None);
     }
 
     #[test]
@@ -1231,5 +1271,13 @@ mod tests {
             ActivationModifierKey::Alt,
             0x41
         ));
+    }
+
+    #[test]
+    fn moves_past_the_screen_edge_stay_on_the_monitor() {
+        let monitor = (-1920, 0, 0, 1080);
+        assert_eq!(clamp_to_monitor((-900, 500), monitor), (-900, 500));
+        assert_eq!(clamp_to_monitor((-2000, -40), monitor), (-1920, 0));
+        assert_eq!(clamp_to_monitor((30, 1200), monitor), (-1, 1079));
     }
 }

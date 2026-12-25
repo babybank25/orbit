@@ -279,8 +279,9 @@ const VOLUME_KEY_PRESSES: usize = 5;
 fn press_media_key(vk: u16, times: usize) {
     use enigo::{Enigo, Key, KeyboardControllable};
 
+    // Held modifiers are left alone: Windows handles these keys with any of them
+    // down, and the wheel that may still be open watches the modifiers too.
     let mut enigo = Enigo::new();
-    release_held_modifiers(&mut enigo, &[]);
     for _ in 0..times {
         enigo.key_click(Key::Raw(vk));
     }

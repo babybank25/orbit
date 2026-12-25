@@ -5,8 +5,7 @@ import {
   applyOverlayHidden,
   applyOverlayShowUpdate,
 } from "./overlayEventState";
-import { findHoveredRadialSector, type RadialSectorItem } from "./overlayHitTest";
-import { hubViewFor } from "./overlayPreview";
+import { hubIdleViewFor, hubViewFor } from "./overlayPreview";
 
 interface OverlayItem {
   direction: string;
@@ -28,6 +27,7 @@ interface OverlayPayload {
   animation_speed: string;
   hover_effects: boolean;
   toggle_mode?: boolean;
+  group_label?: string | null;
 }
 
 interface OverlayConfig {
@@ -61,6 +61,8 @@ interface AppConfig {
 declare global {
   interface Window {
     __orbitApplyOverlayPayload?: (payload: OverlayPayload, mode: OverlayMode) => void;
+    __orbitSelect?: (direction: string | null) => void;
+    __orbitPulse?: (direction: string) => void;
     __orbitOverlayHidden?: () => void;
   }
 }
@@ -88,6 +90,9 @@ const HUB_MIN = 72;
 const menu = document.getElementById("menu")!;
 const lens = document.getElementById("lens")!;
 const hubIdle = document.getElementById("hub-idle")!;
+const hubIdleIcon = document.getElementById("hub-idle-icon")!;
+const hubIdleTitle = document.getElementById("hub-idle-title")!;
+const hubIdleHint = document.getElementById("hub-idle-hint")!;
 const hubPreview = document.getElementById("hub-preview")!;
 const hubIcon = document.getElementById("hub-icon")!;
 const hubFavicon = document.getElementById("hub-favicon") as HTMLImageElement;
@@ -98,12 +103,7 @@ const hubKeys = document.getElementById("hub-keys")!;
 let currentItems: OverlayItem[] = [];
 let isVisible = false;
 let hoveredItemId: string | null = null;
-let selectedItemId: string | null = null;
-let hoverItems: RadialSectorItem[] = [];
-let hoverItemCount = 8;
-let hoverDeadzonePx = 24;
 let openingTimer: number | undefined;
-let openedAt = 0;
 let hubItemId: string | null = null;
 
 function applyState(nextState: { isVisible: boolean; hoveredItemId: string | null }) {
@@ -184,16 +184,16 @@ function applyOverlaySettings(payload: OverlayPayload) {
   root.style.setProperty("--anim-speed", speedMs);
   // --hover-effects: 1 = enabled (disc visible on hover), 0 = disabled
   root.style.setProperty("--hover-effects", payload.hover_effects ? "1" : "0");
-  // Toggle mode closes by clicking, hold mode by releasing.
-  const idleText = document.getElementById("hub-idle-text");
-  if (idleText) {
-    idleText.innerHTML = payload.toggle_mode ? "Click<br/>to close" : "Release<br/>to cancel";
-  }
+  const idle = hubIdleViewFor(payload);
+  hubIdleIcon.innerHTML = glyphHtml(idle.icon);
+  hubIdleTitle.textContent = idle.title;
+  hubIdleTitle.hidden = idle.title.length === 0;
+  hubIdleHint.textContent = idle.hint;
 }
 
-// Center hub + liquid lens follow the active slot (hover, else backend selection).
+// Center hub + liquid lens follow the selected slot.
 function renderHub() {
-  const activeId = hoveredItemId ?? selectedItemId;
+  const activeId = hoveredItemId;
   const item = currentItems.find((candidate) => candidate.direction === activeId) ?? null;
   const view = hubViewFor(item);
   const isPreview = view.mode === "preview";
@@ -243,49 +243,23 @@ function renderHub() {
   hubKeys.hidden = view.keys.length === 0;
 }
 
-function setHoveredItem(nextHovered: string | null) {
-  if (hoveredItemId === nextHovered) {
+// Rust alone decides what is selected; the slots stay in place, so their
+// transitions run and their icons are not loaded again.
+function selectItem(direction: string | null) {
+  if (hoveredItemId === direction) {
     return;
   }
-  hoveredItemId = nextHovered;
+  hoveredItemId = direction;
   menu.querySelectorAll<HTMLElement>(".radial-item").forEach((el) => {
-    el.classList.toggle("is-hovered", el.dataset.dir === hoveredItemId);
+    el.classList.toggle("is-hovered", el.dataset.dir === direction);
   });
   renderHub();
 }
 
-function updateHover(mouseX: number, mouseY: number) {
-  if (selectedItemId) {
-    return;
-  }
-  setHoveredItem(findHoveredRadialSector(mouseX, mouseY, hoverItems, {
-    centerX: menu.clientWidth / 2,
-    centerY: menu.clientHeight / 2,
-    deadzonePx: hoverDeadzonePx,
-    items: hoverItemCount,
-  }));
-}
-
-function updateHoverFromPointerEvent(event: PointerEvent) {
-  if (!isVisible) {
-    return;
-  }
-  const rect = menu.getBoundingClientRect();
-  updateHover(event.clientX - rect.left, event.clientY - rect.top);
-}
-
 function renderItems(payload: OverlayPayload) {
-  const { action_items, selected, items, deadzone_px, radius_px, show_labels } = payload;
-  selectedItemId = selected;
+  const { action_items, items, radius_px, show_labels } = payload;
   const radius = radius_px ?? (items === 8 ? RADIUS_8 : RADIUS_4);
   const isLabelVisible = show_labels ?? true;
-  const desiredDirs = new Set(action_items.map((item) => item.direction));
-  hoverItems = action_items.map((item) => ({
-    id: item.direction,
-    action: true,
-  }));
-  hoverItemCount = items;
-  hoverDeadzonePx = deadzone_px;
   currentItems = action_items;
 
   // The hub may grow until it would touch the inner edge of the slots.
@@ -301,14 +275,8 @@ function renderItems(payload: OverlayPayload) {
     const tx = Math.cos(angleRad) * radius;
     const ty = Math.sin(angleRad) * radius;
 
-    const isSelected = selected === item.direction;
-    const isActive = isSelected || item.direction === hoveredItemId;
     const el = document.createElement("div");
     el.className = "radial-item";
-    // Slots are rebuilt on every payload: resume the opening motion, don't restart it.
-    if (menu.classList.contains("opening")) {
-      el.style.animationDelay = `${openedAt - performance.now()}ms`;
-    }
     el.dataset.dir = item.direction;
 
     let icon: HTMLElement;
@@ -340,23 +308,18 @@ function renderItems(payload: OverlayPayload) {
     el.style.setProperty("--tx", `${tx}px`);
     el.style.setProperty("--ty", `${ty}px`);
 
-    // Update selection state
-    el.classList.toggle("selected", isSelected);
-    el.classList.toggle("is-hovered", isActive);
+    el.classList.toggle("is-hovered", item.direction === hoveredItemId);
   });
 
-  if (hoveredItemId && !desiredDirs.has(hoveredItemId)) {
-    setHoveredItem(null);
-  }
   renderHub();
 }
-
-window.addEventListener("pointermove", updateHoverFromPointerEvent, { capture: true });
-document.addEventListener("pointermove", updateHoverFromPointerEvent, { capture: true });
 
 async function bootstrapMenu() {
   try {
     const config = await invoke<AppConfig>("get_config");
+    if (shownPayload) {
+      return; // A wheel opened meanwhile and may show a group or a profile.
+    }
     const payload = buildPayloadFromConfig(config);
     applyOverlaySettings(payload);
     renderItems(payload);
@@ -365,9 +328,8 @@ async function bootstrapMenu() {
   }
 }
 
-// "show" opens the wheel, "group" replaces it with a group's own wheel, "update"
-// follows the selection and "reload" applies saved settings.
-type OverlayMode = "show" | "group" | "update" | "reload";
+// "show" opens a wheel (a group's too), "reload" applies saved settings to an open one.
+type OverlayMode = "show" | "reload";
 
 let shownPayload: OverlayPayload | null = null;
 
@@ -375,43 +337,50 @@ function applyOverlayPayload(payload: OverlayPayload, mode: OverlayMode) {
   if (mode === "reload" && shownPayload) {
     // The trigger keeps running the actions the wheel was opened with (a group's
     // or a profile's), so new ones show from the next opening.
-    payload = { ...payload, action_items: shownPayload.action_items, selected: shownPayload.selected };
+    const { action_items, group_label } = shownPayload;
+    payload = { ...payload, action_items, group_label, selected: hoveredItemId };
   }
   shownPayload = payload;
   applyOverlaySettings(payload);
-  const opens = mode === "group" || (mode === "show" && !isVisible);
   const nextState = mode === "reload" ? applyOverlayConfigReload : applyOverlayShowUpdate;
   applyState(nextState({ isVisible, hoveredItemId }, payload));
   renderItems(payload);
-  if (opens) {
-    menu.style.animation = "";
-    void menu.offsetWidth;
-    const root = document.documentElement;
-    const speed = root.style.getPropertyValue("--anim-speed");
-    if (speed !== "0ms") {
-      openedAt = performance.now();
-      menu.classList.add("opening");
-      window.clearTimeout(openingTimer);
-      openingTimer = window.setTimeout(() => menu.classList.remove("opening"), parseInt(speed || "120", 10) * 2);
-      menu.style.animation = `menuIn ${speed || "120ms"} cubic-bezier(0.2, 0.8, 0.2, 1) both`;
-    } else {
-      menu.style.opacity = "1";
-      menu.style.transform = "scale(1)";
-    }
+  if (mode === "show") {
+    playOpening();
   }
+}
+
+function playOpening() {
+  menu.classList.remove("is-hidden", "opening");
+  window.clearTimeout(openingTimer);
+  const speed = parseInt(document.documentElement.style.getPropertyValue("--anim-speed"), 10);
+  if (speed === 0) {
+    return;
+  }
+  void menu.offsetWidth; // restarts the animations when one wheel replaces another
+  menu.classList.add("opening");
+  openingTimer = window.setTimeout(() => menu.classList.remove("opening"), speed * 2);
 }
 
 // Rust calls these through eval: this window has no permission to listen to events.
 window.__orbitApplyOverlayPayload = applyOverlayPayload;
 
+window.__orbitSelect = selectItem;
+
+window.__orbitPulse = (direction) => {
+  menu.querySelector(`.radial-item[data-dir="${direction}"]`)?.animate(
+    [{ scale: "0.84" }, { scale: "1" }],
+    { duration: 160, easing: "ease-out" },
+  );
+};
+
 window.__orbitOverlayHidden = () => {
   applyState(applyOverlayHidden({ isVisible, hoveredItemId }));
-  selectedItemId = null;
-  setHoveredItem(null);
-  renderHub();
-  menu.style.animation = "";
   window.clearTimeout(openingTimer);
+  // Painted blank, or the next opening would flash this wheel for a frame.
   menu.classList.remove("opening");
+  menu.classList.add("is-hidden");
+  renderHub();
 };
 
 void bootstrapMenu();

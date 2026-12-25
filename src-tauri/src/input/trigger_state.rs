@@ -15,6 +15,23 @@ const TOGGLE_RING_MARGIN_PX: f64 = 32.0;
 /// immediate, long enough to cross the slot on the way to another one.
 const GROUP_DWELL_MS: u64 = 250;
 
+/// Hold mode: resting on the centre this long leaves a group. Longer than opening
+/// one, because the centre is also where a release cancels.
+const BACK_DWELL_MS: u64 = 500;
+
+/// Volume repeats like a held key: a pause first, then steps.
+const VOLUME_REPEAT_DELAY_MS: u64 = 400;
+const VOLUME_REPEAT_INTERVAL_MS: u64 = 150;
+/// Covers the whole range in 10% steps, and ends the repeat if the hook never
+/// delivers the button release.
+const MAX_VOLUME_REPEATS: u8 = 10;
+
+/// The settings allow a dead zone of 0, but closing and going back need a centre.
+const MIN_CENTRE_PX: f64 = 8.0;
+
+/// Scroll distance of one wheel notch.
+const SCROLL_NOTCH: i32 = 120;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point {
     pub x: i32,
@@ -27,6 +44,7 @@ pub enum TriggerState {
     Pending {
         started_at_ms: u64,
         origin: Point,
+        cursor: Point,
     },
     OverlayVisible {
         origin: Point,
@@ -45,8 +63,14 @@ pub enum TriggerCommand {
     ShowOverlay { origin: Point },
     UpdateSelection { selected: Option<Direction> },
     Execute { direction: Direction },
+    /// Run the slot and leave the wheel open for the next press.
+    Repeat { direction: Direction },
+    /// Positive steps are louder.
+    AdjustVolume { steps: i32 },
     /// Replace the wheel with the group's own, centred on the cursor.
     OpenGroup { direction: Direction, origin: Point },
+    /// Back from a group's wheel to the one it was opened from.
+    CloseGroup { origin: Point },
     Cancel,
 }
 
@@ -61,17 +85,41 @@ pub struct TriggerStateMachine {
     active_directions: Vec<Direction>,
     /// Active directions that open a second wheel instead of running something.
     group_directions: Vec<Direction>,
+    /// Active directions that toggle mode runs without closing the wheel.
+    repeatable_directions: Vec<Direction>,
+    /// Volume slots: repeat while the button is held and follow the scroll wheel.
+    volume_directions: Vec<Direction>,
+    /// The visible wheel belongs to a group.
+    in_group: bool,
+    /// Physical pixels per logical one where the wheel is drawn.
+    scale: f64,
+    held_volume: Option<HeldVolume>,
+    /// Scroll distance not yet turned into a volume step.
+    scroll_rest: i32,
+    /// The selected slot was already used by scrolling on it.
+    scrolled: bool,
+    back: BackRest,
 }
 
-/// State of a wheel that has just opened with the cursor at its centre.
-fn opened_at(origin: Point, now_ms: u64) -> TriggerState {
-    TriggerState::OverlayVisible {
-        origin,
-        selected: None,
-        last_activity_ms: now_ms,
-        cursor: origin,
-        selected_since_ms: now_ms,
-    }
+/// The button is down on a volume slot.
+#[derive(Debug, Clone, Copy)]
+struct HeldVolume {
+    direction: Direction,
+    next_run_ms: u64,
+    runs_left: u8,
+}
+
+/// Hold mode: leaving a group by resting on its centre. The group opens under the
+/// cursor, so the cursor has to leave the centre before it counts.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum BackRest {
+    NotLeftYet,
+    Away,
+    RestingSince(u64),
+}
+
+fn distance(from: Point, x: i32, y: i32) -> f64 {
+    f64::from(x - from.x).hypot(f64::from(y - from.y))
 }
 
 impl TriggerStateMachine {
@@ -94,6 +142,14 @@ impl TriggerStateMachine {
                 Direction::UpLeft,
             ],
             group_directions: Vec::new(),
+            repeatable_directions: Vec::new(),
+            volume_directions: Vec::new(),
+            in_group: false,
+            scale: 1.0,
+            held_volume: None,
+            scroll_rest: 0,
+            scrolled: false,
+            back: BackRest::NotLeftYet,
         }
     }
 
@@ -112,7 +168,10 @@ impl TriggerStateMachine {
         self.radius_px = radius_px;
         self.hold_ms = hold_ms;
         self.deadzone_px = deadzone_px;
-        self.items = items;
+        // The open wheel is still drawn with the slots it started with.
+        if !matches!(self.state, TriggerState::OverlayVisible { .. }) {
+            self.items = items;
+        }
         self.active_directions = active_directions;
     }
 
@@ -140,9 +199,62 @@ impl TriggerStateMachine {
         self.group_directions = group_directions;
     }
 
+    pub fn set_repeatable_directions(&mut self, repeatable: Vec<Direction>, volume: Vec<Direction>) {
+        self.repeatable_directions = repeatable;
+        self.volume_directions = volume;
+    }
+
+    pub fn set_in_group(&mut self, in_group: bool) {
+        self.in_group = in_group;
+    }
+
+    /// Slot currently under the cursor of a visible wheel.
+    pub fn selected(&self) -> Option<Direction> {
+        match self.state {
+            TriggerState::OverlayVisible { selected, .. } => selected,
+            _ => None,
+        }
+    }
+
+    /// Tell where the wheel was really drawn and the scale of that monitor.
+    pub fn place_wheel(&mut self, center: Point, scale: f64) {
+        self.scale = scale;
+        let TriggerState::OverlayVisible { cursor, .. } = self.state else {
+            return;
+        };
+        let now_selected = self.selection_at(center, cursor.x, cursor.y);
+        if let TriggerState::OverlayVisible { origin, selected, .. } = &mut self.state {
+            *origin = center;
+            *selected = now_selected;
+        }
+    }
+
+    fn open_wheel(&mut self, origin: Point, cursor: Point, now_ms: u64) {
+        self.held_volume = None;
+        self.scroll_rest = 0;
+        self.scrolled = false;
+        self.back = BackRest::NotLeftYet;
+        self.state = TriggerState::OverlayVisible {
+            origin,
+            selected: None,
+            last_activity_ms: now_ms,
+            cursor,
+            selected_since_ms: now_ms,
+        };
+    }
+
     fn open_group(&mut self, direction: Direction, origin: Point, now_ms: u64) -> TriggerCommand {
-        self.state = opened_at(origin, now_ms);
+        self.open_wheel(origin, origin, now_ms);
         TriggerCommand::OpenGroup { direction, origin }
+    }
+
+    fn close_group(&mut self, origin: Point, cursor: Point, now_ms: u64) -> TriggerCommand {
+        self.open_wheel(origin, cursor, now_ms);
+        TriggerCommand::CloseGroup { origin }
+    }
+
+    fn in_centre(&self, origin: Point, x: i32, y: i32) -> bool {
+        distance(origin, x, y) < self.deadzone_px.max(MIN_CENTRE_PX) * self.scale
     }
 
     /// Explicit close request (Esc): cancels a visible overlay, drops a pending one.
@@ -160,13 +272,14 @@ impl TriggerStateMachine {
     pub fn start_activation(&mut self, origin: Point, timestamp_ms: u64) -> TriggerCommand {
         match self.state {
             TriggerState::Idle if self.toggle_mode => {
-                self.state = opened_at(origin, timestamp_ms);
+                self.open_wheel(origin, origin, timestamp_ms);
                 TriggerCommand::ShowOverlay { origin }
             }
             TriggerState::Idle => {
                 self.state = TriggerState::Pending {
                     started_at_ms: timestamp_ms,
                     origin,
+                    cursor: origin,
                 };
                 TriggerCommand::None
             }
@@ -184,16 +297,14 @@ impl TriggerStateMachine {
     /// Slot under a point, or None in the dead zone (and, in toggle mode,
     /// outside the ring).
     fn selection_at(&self, origin: Point, x: i32, y: i32) -> Option<Direction> {
-        let dx = x - origin.x;
-        let dy = y - origin.y;
-        let distance = ((dx.pow(2) + dy.pow(2)) as f64).sqrt();
-        if distance < self.deadzone_px {
+        if self.in_centre(origin, x, y) {
             return None;
         }
-        if self.toggle_mode && distance > self.radius_px + TOGGLE_RING_MARGIN_PX {
+        let ring_edge = (self.radius_px + TOGGLE_RING_MARGIN_PX) * self.scale;
+        if self.toggle_mode && distance(origin, x, y) > ring_edge {
             return None;
         }
-        let direction = calculate_direction(dx, dy, self.items);
+        let direction = calculate_direction(x - origin.x, y - origin.y, self.items);
         self.active_directions
             .contains(&direction)
             .then_some(direction)
@@ -209,8 +320,11 @@ impl TriggerStateMachine {
             TriggerState::OverlayVisible { .. } if self.toggle_mode => TriggerCommand::None,
             TriggerState::OverlayVisible { selected, .. } => {
                 let cmd = match *selected {
-                    // Released before the group opened: there is nothing to run.
-                    Some(direction) if !self.group_directions.contains(&direction) => {
+                    // Nothing to run when the group has not opened yet, or when
+                    // scrolling has already set the volume.
+                    Some(direction)
+                        if !self.group_directions.contains(&direction) && !self.scrolled =>
+                    {
                         TriggerCommand::Execute { direction }
                     }
                     _ => TriggerCommand::Cancel,
@@ -223,89 +337,151 @@ impl TriggerStateMachine {
 
     /// `now_ms` is the trigger loop clock; hook timestamps use another clock.
     pub fn handle_event(&mut self, event: &MouseEvent, now_ms: u64) -> TriggerCommand {
-        let TriggerState::OverlayVisible { origin, selected, selected_since_ms, .. } = self.state else {
+        let at = Point { x: event.x, y: event.y };
+        if let TriggerState::Pending { cursor, .. } = &mut self.state {
+            if event.kind == MouseEventKind::Move {
+                *cursor = at;
+            }
+            return TriggerCommand::None;
+        }
+        let TriggerState::OverlayVisible { origin, selected, last_activity_ms, .. } = &mut self.state
+        else {
             return TriggerCommand::None;
         };
+        *last_activity_ms = now_ms;
+        let (origin, selected) = (*origin, *selected);
         match event.kind {
-            // Toggle mode: left click executes the slot under the click; a click in
-            // the center or outside the ring closes.
             MouseEventKind::ButtonDown(MouseButton::Left) if self.toggle_mode => {
-                let target = self.selection_at(origin, event.x, event.y);
-                self.state = TriggerState::Idle;
-                match target {
-                    Some(direction) if self.group_directions.contains(&direction) => {
-                        self.open_group(direction, Point { x: event.x, y: event.y }, now_ms)
-                    }
-                    Some(direction) => TriggerCommand::Execute { direction },
-                    None => TriggerCommand::Cancel,
-                }
+                self.toggle_click(origin, at, now_ms)
             }
             // Any other click while the overlay is up is an explicit escape.
             MouseEventKind::ButtonDown(_) => {
                 self.state = TriggerState::Idle;
                 TriggerCommand::Cancel
             }
-            MouseEventKind::Move => {
-                let new_selected = self.selection_at(origin, event.x, event.y);
-                self.state = TriggerState::OverlayVisible {
-                    origin,
-                    selected: new_selected,
-                    last_activity_ms: now_ms,
-                    cursor: Point { x: event.x, y: event.y },
-                    selected_since_ms: if selected == new_selected {
-                        selected_since_ms
-                    } else {
-                        now_ms
-                    },
-                };
-                if selected != new_selected {
-                    TriggerCommand::UpdateSelection {
-                        selected: new_selected,
-                    }
-                } else {
-                    TriggerCommand::None
-                }
+            MouseEventKind::ButtonUp(MouseButton::Left) => {
+                self.held_volume = None;
+                TriggerCommand::None
             }
-            _ => TriggerCommand::None,
+            MouseEventKind::ButtonUp(_) => TriggerCommand::None,
+            MouseEventKind::Move => self.move_cursor(origin, selected, at, now_ms),
+            MouseEventKind::Wheel { delta } => self.scroll(selected, delta),
         }
     }
 
-    pub fn tick(&mut self, current_time_ms: u64) -> TriggerCommand {
-        match &self.state {
+    /// A left click runs the slot under it. The centre of a group goes back; the
+    /// centre of the main wheel and everything outside the ring closes.
+    fn toggle_click(&mut self, origin: Point, at: Point, now_ms: u64) -> TriggerCommand {
+        match self.selection_at(origin, at.x, at.y) {
+            Some(direction) if self.group_directions.contains(&direction) => {
+                self.open_group(direction, at, now_ms)
+            }
+            Some(direction) if self.repeatable_directions.contains(&direction) => {
+                self.held_volume = self.volume_directions.contains(&direction).then_some(HeldVolume {
+                    direction,
+                    next_run_ms: now_ms + VOLUME_REPEAT_DELAY_MS,
+                    runs_left: MAX_VOLUME_REPEATS,
+                });
+                TriggerCommand::Repeat { direction }
+            }
+            Some(direction) => {
+                self.state = TriggerState::Idle;
+                TriggerCommand::Execute { direction }
+            }
+            None if self.in_group && self.in_centre(origin, at.x, at.y) => {
+                self.close_group(origin, at, now_ms)
+            }
+            None => {
+                self.state = TriggerState::Idle;
+                TriggerCommand::Cancel
+            }
+        }
+    }
+
+    fn move_cursor(
+        &mut self,
+        origin: Point,
+        previous: Option<Direction>,
+        at: Point,
+        now_ms: u64,
+    ) -> TriggerCommand {
+        let new_selected = self.selection_at(origin, at.x, at.y);
+        self.back = match (self.in_centre(origin, at.x, at.y), self.back) {
+            (true, BackRest::Away) => BackRest::RestingSince(now_ms),
+            (true, unchanged) => unchanged,
+            (false, _) => BackRest::Away,
+        };
+        if let TriggerState::OverlayVisible { selected, cursor, selected_since_ms, .. } = &mut self.state {
+            *cursor = at;
+            if previous != new_selected {
+                *selected = new_selected;
+                *selected_since_ms = now_ms;
+            }
+        }
+        if self.held_volume.is_some_and(|held| new_selected != Some(held.direction)) {
+            self.held_volume = None;
+        }
+        if previous == new_selected {
+            return TriggerCommand::None;
+        }
+        self.scroll_rest = 0;
+        self.scrolled = false;
+        TriggerCommand::UpdateSelection { selected: new_selected }
+    }
+
+    fn scroll(&mut self, selected: Option<Direction>, delta: i32) -> TriggerCommand {
+        if !selected.is_some_and(|direction| self.volume_directions.contains(&direction)) {
+            return TriggerCommand::None;
+        }
+        self.scroll_rest += delta;
+        let steps = self.scroll_rest / SCROLL_NOTCH;
+        if steps == 0 {
+            return TriggerCommand::None;
+        }
+        self.scroll_rest %= SCROLL_NOTCH;
+        self.scrolled = true;
+        TriggerCommand::AdjustVolume { steps }
+    }
+
+    pub fn tick(&mut self, now_ms: u64) -> TriggerCommand {
+        match self.state {
             TriggerState::Idle => TriggerCommand::None,
-            TriggerState::Pending {
-                started_at_ms,
-                origin,
-            } => {
-                if current_time_ms.saturating_sub(*started_at_ms) >= self.hold_ms {
-                    let origin = *origin;
-                    self.state = opened_at(origin, current_time_ms);
-                    TriggerCommand::ShowOverlay { origin }
-                } else {
-                    TriggerCommand::None
+            TriggerState::Pending { started_at_ms, origin, cursor } => {
+                if now_ms.saturating_sub(started_at_ms) < self.hold_ms {
+                    return TriggerCommand::None;
                 }
+                self.open_wheel(origin, cursor, now_ms);
+                TriggerCommand::ShowOverlay { origin }
             }
             TriggerState::OverlayVisible {
-                selected: Some(direction),
-                cursor,
-                selected_since_ms,
-                ..
-            } if !self.toggle_mode
-                && self.group_directions.contains(direction)
-                && current_time_ms.saturating_sub(*selected_since_ms) >= GROUP_DWELL_MS =>
-            {
-                let (direction, cursor) = (*direction, *cursor);
-                self.open_group(direction, cursor, current_time_ms)
-            }
-            TriggerState::OverlayVisible {
-                last_activity_ms, ..
+                origin, selected, last_activity_ms, cursor, selected_since_ms,
             } => {
-                if current_time_ms.saturating_sub(*last_activity_ms) > MAX_OVERLAY_IDLE_MS {
+                if let Some(held) = &mut self.held_volume {
+                    if held.runs_left > 0 && now_ms >= held.next_run_ms {
+                        held.runs_left -= 1;
+                        held.next_run_ms = now_ms + VOLUME_REPEAT_INTERVAL_MS;
+                        return TriggerCommand::Repeat { direction: held.direction };
+                    }
+                }
+                if !self.toggle_mode {
+                    if let Some(direction) = selected {
+                        if self.group_directions.contains(&direction)
+                            && now_ms.saturating_sub(selected_since_ms) >= GROUP_DWELL_MS
+                        {
+                            return self.open_group(direction, cursor, now_ms);
+                        }
+                    }
+                    if let (true, BackRest::RestingSince(since)) = (self.in_group, self.back) {
+                        if now_ms.saturating_sub(since) >= BACK_DWELL_MS {
+                            return self.close_group(origin, cursor, now_ms);
+                        }
+                    }
+                }
+                if now_ms.saturating_sub(last_activity_ms) > MAX_OVERLAY_IDLE_MS {
                     self.state = TriggerState::Idle;
-                    TriggerCommand::Cancel
-                } else {
-                    TriggerCommand::None
+                    return TriggerCommand::Cancel;
                 }
+                TriggerCommand::None
             }
         }
     }
@@ -809,5 +985,254 @@ mod tests {
             TriggerCommand::OpenGroup { direction: Direction::Right, origin }
         );
         assert!(matches!(sm.state(), TriggerState::OverlayVisible { .. }));
+    }
+
+    /// An open wheel at 100,100: volume up on top, a track skip on the right.
+    fn wheel_with_repeats(toggle: bool) -> TriggerStateMachine {
+        let mut sm = TriggerStateMachine::new(100, 20.0, 8);
+        sm.update_config(100, 20.0, 8, 96.0, vec![Direction::Up, Direction::Right, Direction::Down]);
+        sm.set_repeatable_directions(vec![Direction::Up, Direction::Right], vec![Direction::Up]);
+        sm.set_toggle_mode(toggle);
+        sm.start_activation(Point { x: 100, y: 100 }, 0);
+        sm.tick(100);
+        sm
+    }
+    const LEFT_DOWN: MouseEventKind = MouseEventKind::ButtonDown(crate::input::MouseButton::Left);
+    const LEFT_UP: MouseEventKind = MouseEventKind::ButtonUp(crate::input::MouseButton::Left);
+
+    #[test]
+    fn clicking_a_repeatable_slot_keeps_the_wheel_open() {
+        let mut sm = wheel_with_repeats(true);
+        for now in [200, 300, 400] {
+            assert_eq!(
+                sm.handle_event(&mouse(LEFT_DOWN, 100, 10), now),
+                TriggerCommand::Repeat { direction: Direction::Up }
+            );
+            sm.handle_event(&mouse(LEFT_UP, 100, 10), now + 20);
+        }
+        assert!(matches!(sm.state(), TriggerState::OverlayVisible { .. }));
+        assert_eq!(
+            sm.handle_event(&mouse(LEFT_DOWN, 100, 190), 500),
+            TriggerCommand::Execute { direction: Direction::Down }
+        );
+    }
+
+    #[test]
+    fn repeated_clicks_without_moving_count_as_activity() {
+        let mut sm = wheel_with_repeats(true);
+        sm.handle_event(&mouse(LEFT_DOWN, 100, 10), 29_000);
+        sm.handle_event(&mouse(LEFT_UP, 100, 10), 29_050);
+        assert_eq!(sm.tick(40_000), TriggerCommand::None);
+    }
+
+    #[test]
+    fn holding_the_button_on_volume_repeats_until_release() {
+        let mut sm = wheel_with_repeats(true);
+        sm.handle_event(&mouse(MouseEventKind::Move, 100, 10), 190);
+        sm.handle_event(&mouse(LEFT_DOWN, 100, 10), 200);
+        assert_eq!(sm.tick(200 + VOLUME_REPEAT_DELAY_MS - 1), TriggerCommand::None);
+        let due = 200 + VOLUME_REPEAT_DELAY_MS;
+        assert_eq!(sm.tick(due), TriggerCommand::Repeat { direction: Direction::Up });
+        assert_eq!(sm.tick(due + 1), TriggerCommand::None);
+        assert_eq!(
+            sm.tick(due + VOLUME_REPEAT_INTERVAL_MS),
+            TriggerCommand::Repeat { direction: Direction::Up }
+        );
+        sm.handle_event(&mouse(LEFT_UP, 100, 10), due + VOLUME_REPEAT_INTERVAL_MS + 1);
+        assert_eq!(sm.tick(due + 5_000), TriggerCommand::None);
+    }
+
+    #[test]
+    fn leaving_the_volume_slot_stops_the_repeat() {
+        let mut sm = wheel_with_repeats(true);
+        sm.handle_event(&mouse(LEFT_DOWN, 100, 10), 200);
+        sm.handle_event(&mouse(MouseEventKind::Move, 100, 100), 250);
+        assert_eq!(sm.tick(2_000), TriggerCommand::None);
+    }
+
+    #[test]
+    fn a_lost_button_release_cannot_repeat_for_ever() {
+        let mut sm = wheel_with_repeats(true);
+        sm.handle_event(&mouse(LEFT_DOWN, 100, 10), 200);
+        let repeats = (201..20_000)
+            .filter(|now| sm.tick(*now) != TriggerCommand::None)
+            .count();
+        assert!((1..=10).contains(&repeats), "{repeats} repeats");
+    }
+
+    #[test]
+    fn holding_the_button_on_a_track_skip_runs_it_once() {
+        let mut sm = wheel_with_repeats(true);
+        assert_eq!(
+            sm.handle_event(&mouse(LEFT_DOWN, 190, 100), 200),
+            TriggerCommand::Repeat { direction: Direction::Right }
+        );
+        assert_eq!(sm.tick(3_000), TriggerCommand::None);
+    }
+
+    #[test]
+    fn scrolling_over_a_volume_slot_adjusts_it_in_both_modes() {
+        for toggle in [true, false] {
+            let mut sm = wheel_with_repeats(toggle);
+            sm.handle_event(&mouse(MouseEventKind::Move, 100, 10), 150);
+            assert_eq!(
+                sm.handle_event(&mouse(MouseEventKind::Wheel { delta: 120 }, 100, 10), 200),
+                TriggerCommand::AdjustVolume { steps: 1 }
+            );
+            assert_eq!(
+                sm.handle_event(&mouse(MouseEventKind::Wheel { delta: -120 }, 100, 10), 210),
+                TriggerCommand::AdjustVolume { steps: -1 }
+            );
+            assert!(matches!(sm.state(), TriggerState::OverlayVisible { .. }));
+        }
+    }
+
+    #[test]
+    fn small_touchpad_scrolls_add_up_to_one_step() {
+        let mut sm = wheel_with_repeats(true);
+        sm.handle_event(&mouse(MouseEventKind::Move, 100, 10), 150);
+        let scroll = mouse(MouseEventKind::Wheel { delta: 40 }, 100, 10);
+        assert_eq!(sm.handle_event(&scroll, 200), TriggerCommand::None);
+        assert_eq!(sm.handle_event(&scroll, 210), TriggerCommand::None);
+        assert_eq!(sm.handle_event(&scroll, 220), TriggerCommand::AdjustVolume { steps: 1 });
+    }
+
+    #[test]
+    fn scrolling_elsewhere_does_nothing() {
+        let mut sm = wheel_with_repeats(true);
+        sm.handle_event(&mouse(MouseEventKind::Move, 190, 100), 150);
+        assert_eq!(
+            sm.handle_event(&mouse(MouseEventKind::Wheel { delta: 120 }, 190, 100), 200),
+            TriggerCommand::None
+        );
+    }
+
+    #[test]
+    fn clicking_the_centre_of_a_group_goes_back() {
+        let mut sm = wheel_with_repeats(true);
+        sm.set_in_group(true);
+        assert_eq!(
+            sm.handle_event(&mouse(LEFT_DOWN, 105, 100), 200),
+            TriggerCommand::CloseGroup { origin: Point { x: 100, y: 100 } }
+        );
+        assert!(matches!(sm.state(), TriggerState::OverlayVisible { .. }));
+    }
+
+    #[test]
+    fn clicking_outside_a_group_still_closes_everything() {
+        let mut sm = wheel_with_repeats(true);
+        sm.set_in_group(true);
+        assert_eq!(sm.handle_event(&mouse(LEFT_DOWN, 100, 400), 200), TriggerCommand::Cancel);
+    }
+
+    #[test]
+    fn hold_goes_back_after_returning_to_the_centre_and_resting() {
+        let mut sm = wheel_with_repeats(false);
+        sm.set_in_group(true);
+        // The group opened under the cursor: staying there must not close it.
+        assert_eq!(sm.tick(5_000), TriggerCommand::None);
+        sm.handle_event(&mouse(MouseEventKind::Move, 100, 10), 5_100);
+        sm.handle_event(&mouse(MouseEventKind::Move, 100, 100), 5_200);
+        assert_eq!(sm.tick(5_200 + BACK_DWELL_MS - 1), TriggerCommand::None);
+        assert_eq!(
+            sm.tick(5_200 + BACK_DWELL_MS),
+            TriggerCommand::CloseGroup { origin: Point { x: 100, y: 100 } }
+        );
+        assert_eq!(sm.tick(5_200 + 3 * BACK_DWELL_MS), TriggerCommand::None);
+    }
+
+    #[test]
+    fn hold_does_not_go_back_from_the_main_wheel() {
+        let mut sm = wheel_with_repeats(false);
+        sm.handle_event(&mouse(MouseEventKind::Move, 100, 10), 200);
+        sm.handle_event(&mouse(MouseEventKind::Move, 100, 100), 300);
+        assert_eq!(sm.tick(3_000), TriggerCommand::None);
+    }
+
+    #[test]
+    fn a_move_made_before_the_wheel_appears_selects_its_slot() {
+        let mut sm = TriggerStateMachine::new(100, 20.0, 8);
+        let origin = Point { x: 100, y: 100 };
+        sm.start_activation(origin, 0);
+        sm.handle_event(&mouse(MouseEventKind::Move, 100, 10), 50);
+        assert_eq!(sm.tick(100), TriggerCommand::ShowOverlay { origin });
+        sm.place_wheel(origin, 1.0);
+        assert_eq!(sm.selected(), Some(Direction::Up));
+        assert_eq!(sm.end_activation(), TriggerCommand::Execute { direction: Direction::Up });
+    }
+
+    #[test]
+    fn distances_follow_the_monitor_scale() {
+        let mut sm = toggle_sm();
+        let origin = Point { x: 500, y: 500 };
+        sm.start_activation(origin, 0);
+        sm.place_wheel(origin, 2.0);
+        // Slot centre at 96 logical px = 192 physical; dead zone 24 = 48.
+        assert_eq!(
+            sm.handle_event(&move_to(500, 308), 10),
+            TriggerCommand::UpdateSelection { selected: Some(Direction::Up) }
+        );
+        assert_eq!(
+            sm.handle_event(&move_to(500, 460), 20),
+            TriggerCommand::UpdateSelection { selected: None }
+        );
+    }
+
+    #[test]
+    fn a_wheel_moved_off_the_screen_edge_selects_what_is_under_the_cursor() {
+        let mut sm = toggle_sm();
+        sm.start_activation(Point { x: 0, y: 500 }, 0);
+        sm.place_wheel(Point { x: 142, y: 500 }, 1.0);
+        assert_eq!(sm.selected(), None, "142 px is outside the ring");
+        sm.place_wheel(Point { x: 100, y: 500 }, 1.0);
+        assert_eq!(sm.selected(), Some(Direction::Left));
+    }
+
+    #[test]
+    fn releasing_after_a_scroll_does_not_run_the_volume_slot_too() {
+        let mut sm = wheel_with_repeats(false);
+        sm.handle_event(&mouse(MouseEventKind::Move, 100, 10), 150);
+        sm.handle_event(&mouse(MouseEventKind::Wheel { delta: -120 }, 100, 10), 200);
+        assert_eq!(sm.end_activation(), TriggerCommand::Cancel);
+
+        // Another slot chosen after the scroll runs as usual.
+        let mut sm = wheel_with_repeats(false);
+        sm.handle_event(&mouse(MouseEventKind::Move, 100, 10), 150);
+        sm.handle_event(&mouse(MouseEventKind::Wheel { delta: -120 }, 100, 10), 200);
+        sm.handle_event(&mouse(MouseEventKind::Move, 100, 190), 250);
+        assert_eq!(sm.end_activation(), TriggerCommand::Execute { direction: Direction::Down });
+    }
+
+    #[test]
+    fn fast_scrolling_keeps_every_notch() {
+        let mut sm = wheel_with_repeats(true);
+        sm.handle_event(&mouse(MouseEventKind::Move, 100, 10), 150);
+        let mut scroll = |delta| sm.handle_event(&mouse(MouseEventKind::Wheel { delta }, 100, 10), 200);
+        assert_eq!(scroll(360), TriggerCommand::AdjustVolume { steps: 3 });
+        assert_eq!(scroll(-200), TriggerCommand::AdjustVolume { steps: -1 });
+        assert_eq!(scroll(-40), TriggerCommand::AdjustVolume { steps: -1 });
+    }
+
+    #[test]
+    fn a_dead_zone_of_zero_still_has_a_centre() {
+        let mut sm = TriggerStateMachine::new(100, 0.0, 8);
+        let origin = Point { x: 100, y: 100 };
+        sm.start_activation(origin, 0);
+        sm.tick(100);
+        sm.place_wheel(origin, 1.0);
+        assert_eq!(sm.end_activation(), TriggerCommand::Cancel);
+    }
+
+    #[test]
+    fn an_open_wheel_keeps_its_number_of_slots() {
+        let mut sm = toggle_sm();
+        sm.start_activation(Point { x: 500, y: 500 }, 0);
+        sm.update_config(180, 24.0, 4, 96.0, all_directions());
+        assert_eq!(
+            sm.handle_event(&click_at(crate::input::MouseButton::Left, 568, 432), 50),
+            TriggerCommand::Execute { direction: Direction::UpRight }
+        );
+        sm.update_config(180, 24.0, 4, 96.0, all_directions());
+        assert_eq!(sm.items(), 4);
     }
 }

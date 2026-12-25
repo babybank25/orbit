@@ -39,9 +39,15 @@ pub struct OverlayPayload {
     pub hover_effects: bool,
     /// Toggle mode: the hub says "Click to close" instead of "Release to cancel".
     pub toggle_mode: bool,
+    /// Name of the group this wheel belongs to; its centre leads back.
+    pub group_label: Option<String>,
 }
 
-fn overlay_payload(config: &AppConfig, selected: Option<Direction>) -> OverlayPayload {
+fn overlay_payload(
+    config: &AppConfig,
+    selected: Option<Direction>,
+    group_label: Option<&str>,
+) -> OverlayPayload {
     OverlayPayload {
         items: config.overlay.items,
         selected,
@@ -52,6 +58,7 @@ fn overlay_payload(config: &AppConfig, selected: Option<Direction>) -> OverlayPa
         animation_speed: config.overlay.animation_speed.clone(),
         hover_effects: config.overlay.hover_effects,
         toggle_mode: config.trigger.trigger_type == crate::config::TriggerType::Toggle,
+        group_label: group_label.map(str::to_string),
     }
 }
 
@@ -94,6 +101,7 @@ fn action_detail(action: &ActionConfig) -> String {
         ActionConfig::OpenApp { value, .. } => last_path_segment(value).to_string(),
         ActionConfig::OpenFolder { value, .. } => format!("…\\{}", last_path_segment(value)),
         ActionConfig::Hotkey { value, .. } => value.clone(),
+        ActionConfig::System { value, .. } if value.is_volume_step() => "Scroll to adjust".to_string(),
         ActionConfig::PasteText { .. } | ActionConfig::System { .. } => String::new(),
         ActionConfig::Sequence { steps, .. } => counted(steps.len(), "step"),
         ActionConfig::Group { actions, .. } => counted(actions.len(), "action"),
@@ -147,8 +155,9 @@ fn site_assets(action: &ActionConfig, previews: Option<&std::path::Path>) -> (Op
     }
 }
 
-fn build_action_items_with(config: &AppConfig, previews: Option<&std::path::Path>) -> Vec<OverlayItem> {
-    let order = if config.overlay.items == 4 {
+/// The slots of a wheel, clockwise from the top.
+pub fn slot_directions(items: u8) -> Vec<Direction> {
+    if items == 4 {
         vec![
             Direction::Up,
             Direction::Right,
@@ -166,9 +175,11 @@ fn build_action_items_with(config: &AppConfig, previews: Option<&std::path::Path
             Direction::Left,
             Direction::UpLeft,
         ]
-    };
+    }
+}
 
-    order
+fn build_action_items_with(config: &AppConfig, previews: Option<&std::path::Path>) -> Vec<OverlayItem> {
+    slot_directions(config.overlay.items)
         .into_iter()
         .filter_map(|dir| {
             config.actions.get(&dir).map(|action| {
@@ -270,14 +281,26 @@ pub fn setup_overlay(window: &WebviewWindow) {
     }
 }
 
-pub fn monitor_scale_factor_at_point(window: &WebviewWindow, point: Point) -> f64 {
-    window
-        .monitor_from_point(point.x as f64, point.y as f64)
-        .ok()
-        .flatten()
-        .map(|m| m.scale_factor())
-        .or_else(|| window.scale_factor().ok())
-        .unwrap_or(1.0)
+/// From the wheel's centre to its rim: the slot radius plus half a slot and the
+/// ring's margin (see --ring-size in main.ts).
+fn wheel_radius_px(config: &AppConfig) -> f64 {
+    config.overlay.radius_px + 46.0
+}
+
+/// Where the wheel for `origin` goes, and the scale of that monitor.
+pub fn place_on_monitor(window: &WebviewWindow, origin: Point, config: &AppConfig) -> (Point, f64) {
+    let monitor = window.monitor_from_point(origin.x as f64, origin.y as f64).ok().flatten();
+    let Some(monitor) = monitor else {
+        return (origin, window.scale_factor().unwrap_or(1.0));
+    };
+    let scale = monitor.scale_factor();
+    let (position, size) = (monitor.position(), monitor.size());
+    let bounds = (
+        Point { x: position.x, y: position.y },
+        Point { x: position.x + size.width as i32, y: position.y + size.height as i32 },
+    );
+    let radius = (wheel_radius_px(config) * scale).ceil() as i32;
+    (wheel_center_on_monitor(origin, bounds, radius), scale)
 }
 
 pub fn calculate_overlay_window_position(origin: Point, scale_factor: f64) -> (i32, i32) {
@@ -285,30 +308,37 @@ pub fn calculate_overlay_window_position(origin: Point, scale_factor: f64) -> (i
     (origin.x - physical_half_size, origin.y - physical_half_size)
 }
 
-/// What a freshly shown wheel is; the page plays its opening motion for both.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OverlayOpening {
-    Wheel,
-    /// A group's wheel replacing the one on screen.
-    Group,
+/// Nearest centre to `origin` that keeps the whole wheel on the monitor.
+pub fn wheel_center_on_monitor(origin: Point, (min, max): (Point, Point), wheel_radius: i32) -> Point {
+    let fit = |at: i32, low: i32, high: i32| {
+        if high - low < 2 * wheel_radius {
+            (low + high) / 2
+        } else {
+            at.clamp(low + wheel_radius, high - wheel_radius)
+        }
+    };
+    Point { x: fit(origin.x, min.x, max.x), y: fit(origin.y, min.y, max.y) }
 }
 
-pub fn show_overlay(
-    window: &WebviewWindow,
-    origin: Point,
-    config: &AppConfig,
-    opening: OverlayOpening,
-) {
-    append_runtime_trace(&format!("overlay.show.begin {},{}", origin.x, origin.y));
-    let scale_factor = monitor_scale_factor_at_point(window, origin);
-    let (x, y) = calculate_overlay_window_position(origin, scale_factor);
+/// A wheel about to be drawn: the main one, or a group's when it has a label.
+pub struct WheelView<'a> {
+    pub center: Point,
+    pub scale: f64,
+    pub config: &'a AppConfig,
+    pub selected: Option<Direction>,
+    pub group_label: Option<&'a str>,
+}
 
+pub fn show_overlay(window: &WebviewWindow, view: WheelView) {
+    let WheelView { center, scale, config, selected, group_label } = view;
+    append_runtime_trace(&format!("overlay.show.begin {},{}", center.x, center.y));
+    let (x, y) = calculate_overlay_window_position(center, scale);
     if let Err(e) = window.set_position(PhysicalPosition::new(x, y)) {
         error!("Failed to set overlay position: {}", e);
         append_runtime_trace(&format!("overlay.show.position.err {}", e));
     }
 
-    let payload = overlay_payload(config, None);
+    let payload = overlay_payload(config, selected, group_label);
     overlay_memory::wake(window);
     if let Err(e) = window.show() {
         error!("Failed to show overlay: {}", e);
@@ -316,12 +346,7 @@ pub fn show_overlay(
     } else {
         append_runtime_trace("overlay.show.ok");
     }
-
-    let mode = match opening {
-        OverlayOpening::Wheel => "show",
-        OverlayOpening::Group => "group",
-    };
-    apply_overlay_payload(window, "overlay.show.payload", mode, payload);
+    apply_overlay_payload(window, "overlay.show.payload", "show", payload);
 
     if let Err(e) = window.set_ignore_cursor_events(false) {
         error!("Failed to enable overlay hover events: {}", e);
@@ -329,13 +354,23 @@ pub fn show_overlay(
     }
 }
 
-pub fn update_overlay_selection(
-    window: &WebviewWindow,
-    config: &AppConfig,
-    selected: Option<Direction>,
-) {
-    let payload = overlay_payload(config, selected);
-    apply_overlay_payload(window, "overlay.selection.payload", "update", payload);
+/// Highlight the slot the trigger loop has selected. The page never decides this
+/// itself, so what is lit is always what a click or a release runs.
+pub fn update_overlay_selection(window: &WebviewWindow, selected: Option<Direction>) {
+    let key = selected.map(direction_to_key);
+    eval_page_call(window, "__orbitSelect", &serde_json::json!(key));
+}
+
+/// Acknowledge an action that left the wheel open.
+pub fn pulse_overlay_slot(window: &WebviewWindow, direction: Direction) {
+    eval_page_call(window, "__orbitPulse", &serde_json::json!(direction_to_key(direction)));
+}
+
+fn eval_page_call(window: &WebviewWindow, function: &str, argument: &serde_json::Value) {
+    let script = format!("window.{function} && window.{function}({argument});");
+    if let Err(e) = window.eval(script) {
+        append_runtime_trace(&format!("overlay.{function}.eval.err {e}"));
+    }
 }
 
 pub fn reload_overlay_config<R: tauri::Runtime>(window: &WebviewWindow<R>, config: &AppConfig) {
@@ -343,7 +378,7 @@ pub fn reload_overlay_config<R: tauri::Runtime>(window: &WebviewWindow<R>, confi
     if !window.is_visible().unwrap_or(false) {
         return;
     }
-    let payload = overlay_payload(config, None);
+    let payload = overlay_payload(config, None, None);
     apply_overlay_payload(window, "overlay.reload.payload", "reload", payload);
 }
 
@@ -388,9 +423,9 @@ mod tests {
     #[test]
     fn payload_reports_toggle_mode() {
         let mut config = default_config();
-        assert!(!overlay_payload(&config, None).toggle_mode);
+        assert!(!overlay_payload(&config, None, None).toggle_mode);
         config.trigger.trigger_type = crate::config::TriggerType::Toggle;
-        assert!(overlay_payload(&config, None).toggle_mode);
+        assert!(overlay_payload(&config, None, None).toggle_mode);
     }
 
     fn url(v: &str) -> ActionConfig {
@@ -592,5 +627,24 @@ mod tests {
         let (x200, y200) = calculate_overlay_window_position(origin, 2.0);
         assert_eq!(x200, 560);
         assert_eq!(y200, 360);
+    }
+
+    #[test]
+    fn wheel_is_kept_inside_the_monitor() {
+        // A second monitor left of the main one.
+        let monitor = (Point { x: -1920, y: 0 }, Point { x: 0, y: 1080 });
+        let at = |x, y| wheel_center_on_monitor(Point { x, y }, monitor, 142);
+        assert_eq!(at(-900, 500), Point { x: -900, y: 500 });
+        assert_eq!(at(-1920, 0), Point { x: -1778, y: 142 });
+        assert_eq!(at(-1, 1079), Point { x: -142, y: 938 });
+    }
+
+    #[test]
+    fn wheel_larger_than_the_monitor_is_centred() {
+        let monitor = (Point { x: 0, y: 0 }, Point { x: 200, y: 1000 });
+        assert_eq!(
+            wheel_center_on_monitor(Point { x: 10, y: 500 }, monitor, 142),
+            Point { x: 100, y: 500 }
+        );
     }
 }

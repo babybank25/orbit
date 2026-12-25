@@ -209,6 +209,17 @@ pub enum SystemCommand {
     LockScreen,
 }
 
+impl SystemCommand {
+    pub fn is_volume_step(self) -> bool {
+        matches!(self, SystemCommand::VolumeUp | SystemCommand::VolumeDown)
+    }
+
+    /// Commands people press several times in a row.
+    pub fn is_repeatable(self) -> bool {
+        self.is_volume_step() || matches!(self, SystemCommand::MediaNext | SystemCommand::MediaPrevious)
+    }
+}
+
 impl ActionConfig {
     pub fn label(&self) -> &str {
         match self {

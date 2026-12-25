@@ -12,6 +12,7 @@ const STROKES: Record<string, string> = {
   screenshot: '<path d="M4 8.5V5.5A1.5 1.5 0 0 1 5.5 4h3M15.5 4h3A1.5 1.5 0 0 1 20 5.5v3M20 15.5v3a1.5 1.5 0 0 1-1.5 1.5h-3M8.5 20h-3A1.5 1.5 0 0 1 4 18.5v-3"/><circle cx="12" cy="12" r="3"/>',
   lock_screen: '<rect x="5.5" y="10.5" width="13" height="9.5" rx="2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5M12 14.5v1.8"/>',
   sequence: '<path d="M4 6.5h10M4 12h10M4 17.5h6M15 13.5v7l5.5-3.5z"/>',
+  back: '<path d="M14.5 6l-6 6 6 6"/>',
   group: '<circle cx="12" cy="12" r="2.2"/><circle cx="12" cy="4.8" r="1.8"/><circle cx="19.2" cy="12" r="1.8"/><circle cx="12" cy="19.2" r="1.8"/><circle cx="4.8" cy="12" r="1.8"/>',
 };
 

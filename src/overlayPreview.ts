@@ -50,3 +50,17 @@ export function hubViewFor(item: PreviewSource | null): HubView {
   }
   return { ...base, detail: item.detail, keys: [] };
 }
+
+export interface HubIdleView {
+  icon: "close" | "back";
+  title: string;
+  hint: string;
+}
+
+/** What the centre does while no slot is selected. */
+export function hubIdleViewFor(wheel: { toggle_mode?: boolean; group_label?: string | null }): HubIdleView {
+  if (wheel.group_label) {
+    return { icon: "back", title: wheel.group_label, hint: wheel.toggle_mode ? "Click to go back" : "Rest to go back" };
+  }
+  return { icon: "close", title: "", hint: wheel.toggle_mode ? "Click to close" : "Release to cancel" };
+}
