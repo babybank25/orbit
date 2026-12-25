@@ -369,7 +369,15 @@ async function bootstrapMenu() {
 // follows the selection and "reload" applies saved settings.
 type OverlayMode = "show" | "group" | "update" | "reload";
 
+let shownPayload: OverlayPayload | null = null;
+
 function applyOverlayPayload(payload: OverlayPayload, mode: OverlayMode) {
+  if (mode === "reload" && shownPayload) {
+    // The trigger keeps running the actions the wheel was opened with (a group's
+    // or a profile's), so new ones show from the next opening.
+    payload = { ...payload, action_items: shownPayload.action_items, selected: shownPayload.selected };
+  }
+  shownPayload = payload;
   applyOverlaySettings(payload);
   const opens = mode === "group" || (mode === "show" && !isVisible);
   const nextState = mode === "reload" ? applyOverlayConfigReload : applyOverlayShowUpdate;

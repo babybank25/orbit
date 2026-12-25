@@ -1,3 +1,5 @@
+import { escapeHtml } from "./htmlEscape";
+
 // Glyphs for the action types that the bundled Material Symbols subset does not
 // cover, drawn on a 24px grid. System commands use their config value as the name.
 const STROKES: Record<string, string> = {
@@ -17,5 +19,5 @@ export function glyphHtml(name: string): string {
   const strokes = STROKES[name];
   return strokes
     ? `<svg viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="display:block" aria-hidden="true">${strokes}</svg>`
-    : name;
+    : escapeHtml(name);
 }

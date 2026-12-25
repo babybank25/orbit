@@ -12,6 +12,11 @@ pub fn is_disabled_app(exe_name: &str, disabled_apps: &[String]) -> bool {
         .any(|item| item.eq_ignore_ascii_case(exe_name))
 }
 
+/// Identity of the window that has the focus; 0 while none has it.
+pub fn foreground_window_id() -> isize {
+    unsafe { GetForegroundWindow() }.0 as isize
+}
+
 pub fn get_foreground_executable_name() -> Option<String> {
     let hwnd = unsafe { GetForegroundWindow() };
     if hwnd == HWND(std::ptr::null_mut()) {

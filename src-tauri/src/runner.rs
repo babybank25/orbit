@@ -2,7 +2,7 @@ use crate::config::{ActionConfig, SystemCommand};
 use arboard::Clipboard;
 use once_cell::sync::Lazy;
 use std::sync::mpsc::{self, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tracing::{error, info};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -312,12 +312,46 @@ fn run_system_command(command: SystemCommand) -> Result<(), String> {
 /// Pause between the steps of a sequence, so each one meets a settled system.
 const STEP_DELAY: Duration = Duration::from_millis(150);
 
+/// Longest wait for the window of a step that opens something. It runs out when
+/// that window was already in front.
+const OPENED_WINDOW_TIMEOUT: Duration = Duration::from_secs(3);
+/// Time a new window gets before it receives keystrokes.
+const OPENED_WINDOW_SETTLE: Duration = Duration::from_millis(300);
+
 fn run_sequence(steps: &[ActionConfig]) {
+    // The window in front before the last step that opened something.
+    let mut opened_over = None;
     for (index, step) in steps.iter().enumerate() {
         if index > 0 {
             std::thread::sleep(STEP_DELAY);
         }
+        match step {
+            ActionConfig::OpenApp { .. }
+            | ActionConfig::OpenFolder { .. }
+            | ActionConfig::OpenUrl { .. } => {
+                opened_over = Some(crate::foreground::foreground_window_id());
+            }
+            // Keystrokes are meant for what was just opened, not for the old window.
+            ActionConfig::Hotkey { .. } | ActionConfig::PasteText { .. } => {
+                if let Some(previous) = opened_over.take() {
+                    wait_for_opened_window(previous);
+                }
+            }
+            _ => {}
+        }
         run_action(step);
+    }
+}
+
+fn wait_for_opened_window(previous: isize) {
+    let deadline = Instant::now() + OPENED_WINDOW_TIMEOUT;
+    while Instant::now() < deadline {
+        let current = crate::foreground::foreground_window_id();
+        if current != 0 && current != previous {
+            std::thread::sleep(OPENED_WINDOW_SETTLE);
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
