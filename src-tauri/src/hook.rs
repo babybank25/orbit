@@ -8,7 +8,7 @@ use tracing::{error, info};
 use crate::app::append_runtime_trace;
 use crate::config::{
     ActivationModifierKey, ActivationModifierMouse, ActivationMouseButton, ActivationMouseCombo,
-    ActivationTriggerType, AppConfig,
+    ActivationTriggerType, AppConfig, TriggerType,
 };
 use crate::input::{MouseButton, MouseEvent, MouseEventKind, Point, SwallowedInputs};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -30,12 +30,14 @@ pub enum HookEvent {
     Mouse(MouseEvent),
     ActivationStart { origin: Point },
     ActivationEnd,
-    /// Explicit close request (Esc while the overlay is visible).
+    /// Explicit close request while the overlay is visible: Esc, or an Alt tap
+    /// in toggle mode.
     Dismiss,
 }
 
 #[derive(Debug, Clone, Copy)]
 struct RuntimeTriggerConfig {
+    toggle_mode: bool,
     trigger_type: ActivationTriggerType,
     mouse_combo: ActivationMouseCombo,
     modifier_mouse: ActivationModifierMouse,
@@ -63,6 +65,7 @@ static HOOK_ENABLED: AtomicBool = AtomicBool::new(true);
 static HOOK_TID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static RUNTIME_TRIGGER_CONFIG: Lazy<Mutex<RuntimeTriggerConfig>> = Lazy::new(|| {
     Mutex::new(RuntimeTriggerConfig {
+        toggle_mode: false,
         trigger_type: ActivationTriggerType::MouseCombo,
         mouse_combo: ActivationMouseCombo::LeftRightClick,
         modifier_mouse: ActivationModifierMouse {
@@ -81,6 +84,8 @@ static LAST_RIGHT_DOWN_MS: Lazy<Mutex<Option<u64>>> = Lazy::new(|| Mutex::new(No
 static LEFT_DOWN: AtomicBool = AtomicBool::new(false);
 static RIGHT_DOWN: AtomicBool = AtomicBool::new(false);
 static COMBO_CONSUMED: AtomicBool = AtomicBool::new(false);
+/// Alt went down while a toggled wheel was open and nothing else was pressed since.
+static ALT_TAP_ARMED: AtomicBool = AtomicBool::new(false);
 
 const MOD_CTRL: u8 = 0b001;
 const MOD_ALT: u8 = 0b010;
@@ -100,6 +105,7 @@ pub fn apply_trigger_config(config: &AppConfig) {
     });
     if let Ok(mut guard) = RUNTIME_TRIGGER_CONFIG.lock() {
         *guard = RuntimeTriggerConfig {
+            toggle_mode: config.trigger.trigger_type == TriggerType::Toggle,
             trigger_type: config.activation_trigger_type,
             mouse_combo: config.activation_mouse_combo,
             modifier_mouse: config.activation_modifier_mouse,
@@ -222,6 +228,7 @@ fn current_runtime_trigger_config() -> RuntimeTriggerConfig {
         .lock()
         .map(|guard| *guard)
         .unwrap_or(RuntimeTriggerConfig {
+            toggle_mode: false,
             trigger_type: ActivationTriggerType::MouseCombo,
             mouse_combo: ActivationMouseCombo::LeftRightClick,
             modifier_mouse: ActivationModifierMouse {
@@ -513,6 +520,28 @@ pub(crate) fn is_dismiss_key(overlay_active: bool, vk: u32, is_key_down: bool) -
     overlay_active && is_key_down && vk == VK_ESCAPE_CODE
 }
 
+/// Tracks an Alt tap over a toggled-open wheel; returns (armed, dismiss).
+/// It closes on release, not on press, so that an Alt-based trigger can still be
+/// pressed again to close the wheel instead of closing and reopening it. An Alt
+/// still held from opening the wheel only auto-repeats, so it never arms.
+fn alt_tap_step(
+    armed: bool,
+    wheel_open: bool,
+    is_alt: bool,
+    is_key_down: bool,
+    known_down: bool,
+) -> (bool, bool) {
+    if !wheel_open {
+        (false, false)
+    } else if is_key_down {
+        (is_alt && !known_down, false)
+    } else if is_alt {
+        (false, armed)
+    } else {
+        (armed, false)
+    }
+}
+
 /// While the overlay is visible every button-down is reported to the trigger
 /// loop as an escape (the event itself stays blocked by the caller).
 pub(crate) fn should_forward_button_down(overlay_active: bool, is_down: bool) -> bool {
@@ -640,6 +669,9 @@ fn handle_mouse_button(
     overlay_active: bool,
     activation_active: bool,
 ) -> bool {
+    if is_down {
+        ALT_TAP_ARMED.store(false, Ordering::Relaxed);
+    }
     if should_forward_button_down(overlay_active, is_down) {
         send_hook_event(HookEvent::Mouse(MouseEvent {
             kind: MouseEventKind::ButtonDown(button),
@@ -832,6 +864,21 @@ fn handle_key(
         return true;
     }
 
+    let (armed, dismiss) = alt_tap_step(
+        ALT_TAP_ARMED.load(Ordering::Relaxed),
+        overlay_active && runtime_config.toggle_mode,
+        is_configured_modifier_key(ActivationModifierKey::Alt, vk),
+        is_key_down,
+        known_down,
+    );
+    ALT_TAP_ARMED.store(armed, Ordering::Relaxed);
+    if dismiss {
+        send_hook_event(HookEvent::Dismiss);
+    } else if armed && is_key_down {
+        // Hidden from the app behind, where a lone Alt would focus the menu bar.
+        return true;
+    }
+
     match runtime_config.trigger_type {
         ActivationTriggerType::MouseCombo => false,
         ActivationTriggerType::ModifierMouse => {
@@ -897,6 +944,28 @@ mod tests {
         assert!(!is_dismiss_key(false, 0x1B, true));
         assert!(!is_dismiss_key(true, 0x1B, false));
         assert!(!is_dismiss_key(true, 0x20, true));
+    }
+
+    #[test]
+    fn alt_tap_closes_a_toggled_wheel_on_release() {
+        assert_eq!(alt_tap_step(false, true, true, true, false), (true, false));
+        assert_eq!(alt_tap_step(true, true, true, false, false), (false, true));
+    }
+
+    #[test]
+    fn alt_held_from_opening_the_wheel_does_not_close_it() {
+        // Auto-repeat, then release.
+        assert_eq!(alt_tap_step(false, true, true, true, true), (false, false));
+        assert_eq!(alt_tap_step(false, true, true, false, true), (false, false));
+    }
+
+    #[test]
+    fn alt_tap_is_dropped_by_another_key_or_a_closed_wheel() {
+        assert_eq!(alt_tap_step(true, true, false, true, false), (false, false));
+        assert_eq!(alt_tap_step(true, false, true, false, false), (false, false));
+        assert_eq!(alt_tap_step(false, false, true, true, false), (false, false));
+        // Releasing some other key leaves the tap alone.
+        assert_eq!(alt_tap_step(true, true, false, false, true), (true, false));
     }
 
     #[test]

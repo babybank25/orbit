@@ -14,7 +14,7 @@ move towards one of eight directions, and Orbit runs what you put there.
   buttons, Ctrl, Alt or Shift with a mouse button, or a keyboard shortcut.
   With a modifier and a mouse button, either one can go first.
 - Hold mode runs the action when you release. Toggle mode keeps the wheel open
-  until you click. Esc closes it in both.
+  until you click. Esc closes it in both, and in Toggle mode a tap on Alt does too.
 - A profile replaces the actions while a given app is in front, and Orbit can stay
   off completely in the apps you list, such as games.
 
