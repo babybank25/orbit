@@ -17,14 +17,6 @@ fn load_tray_icon() -> tauri::image::Image<'static> {
     tauri::image::Image::new_owned(img.into_raw(), w, h)
 }
 
-fn show_main_window<R: Runtime>(app: &tauri::AppHandle<R>) {
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.unminimize();
-        let _ = win.show();
-        let _ = win.set_focus();
-    }
-}
-
 pub fn create_tray<R: Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<()> {
     let autostart_enabled = match app.autolaunch().is_enabled() {
         Ok(enabled) => enabled,
@@ -78,7 +70,7 @@ pub fn create_tray<R: Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<()> {
         .menu(&menu)
         .on_menu_event(move |app, event| match event.id.as_ref() {
             "show" => {
-                show_main_window(app);
+                crate::settings_window::open(app);
             }
             "toggle_enabled" => {
                 let next = crate::hook::toggle_hook_enabled();
@@ -157,13 +149,13 @@ pub fn create_tray<R: Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<()> {
                 button_state: tauri::tray::MouseButtonState::Up,
                 ..
             } => {
-                show_main_window(tray.app_handle());
+                crate::settings_window::open(tray.app_handle());
             }
             tauri::tray::TrayIconEvent::DoubleClick {
                 button: tauri::tray::MouseButton::Left,
                 ..
             } => {
-                show_main_window(tray.app_handle());
+                crate::settings_window::open(tray.app_handle());
             }
             _ => {}
         })

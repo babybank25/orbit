@@ -9,8 +9,8 @@ use crate::foreground::{get_foreground_executable_name, is_disabled_app};
 use crate::hook::{
     clear_trigger_capture, reset_mouse_states, set_overlay_active, start_mouse_hook, HookEvent,
 };
-use crate::input::{MouseEvent, MouseEventKind, TriggerCommand, TriggerState, TriggerStateMachine};
-use crate::overlay;
+use crate::input::{MouseEvent, MouseEventKind, TriggerCommand, TriggerStateMachine};
+use crate::overlay::{self, OverlayOpening};
 
 fn current_config(app_handle: &AppHandle) -> Option<AppConfig> {
     let state = app_handle.state::<std::sync::Mutex<AppConfig>>();
@@ -28,6 +28,19 @@ fn directions_of(
     actions: &std::collections::HashMap<crate::config::Direction, crate::config::ActionConfig>,
 ) -> Vec<crate::config::Direction> {
     actions.keys().copied().collect()
+}
+
+/// Directions holding a group with something in it.
+fn group_directions_of(
+    actions: &std::collections::HashMap<crate::config::Direction, crate::config::ActionConfig>,
+) -> Vec<crate::config::Direction> {
+    actions
+        .iter()
+        .filter(|(_, action)| {
+            matches!(action, crate::config::ActionConfig::Group { actions, .. } if !actions.is_empty())
+        })
+        .map(|(direction, _)| *direction)
+        .collect()
 }
 
 fn latest_config_or_cached(app_handle: &AppHandle, cached: &AppConfig) -> AppConfig {
@@ -110,6 +123,7 @@ pub fn start(app_handle: AppHandle) {
                 current_config.overlay.radius_px,
                 directions_of(&active_actions),
             );
+            state_machine.set_group_directions(group_directions_of(&active_actions));
             state_machine.set_toggle_mode(
                 current_config.trigger.trigger_type == crate::config::TriggerType::Toggle,
             );
@@ -132,11 +146,6 @@ pub fn start(app_handle: AppHandle) {
                     let event = if event.kind == MouseEventKind::Move {
                         let (latest, pending) = drain_mouse_moves(event, &rx);
                         pending_event = pending;
-                        if let TriggerState::OverlayVisible { origin, .. } = state_machine.state() {
-                            if let Some(window) = app_handle.get_webview_window("overlay") {
-                                overlay::emit_pointer_move(&window, *origin, latest.x, latest.y);
-                            }
-                        }
                         latest
                     } else {
                         event
@@ -186,12 +195,26 @@ pub fn start(app_handle: AppHandle) {
                     info!("Show overlay at {:?}", origin);
                     set_overlay_active(true);
                     if let Some(window) = app_handle.get_webview_window("overlay") {
-                        overlay::show_overlay(&window, origin, &resolved_config);
+                        overlay::show_overlay(&window, origin, &resolved_config, OverlayOpening::Wheel);
                     } else {
                         recover_after_overlay_show_abort(
                             &mut state_machine,
                             "trigger_loop.show_overlay.window_missing",
                         );
+                    }
+                }
+                TriggerCommand::OpenGroup { direction, origin } => {
+                    append_runtime_trace(&format!("trigger_loop.open_group {:?}", direction));
+                    let Some(crate::config::ActionConfig::Group { actions, .. }) =
+                        active_actions.remove(&direction)
+                    else {
+                        continue;
+                    };
+                    active_actions = actions;
+                    let mut group_config = latest_config_or_cached(&app_handle, &current_config);
+                    group_config.actions = active_actions.clone();
+                    if let Some(window) = app_handle.get_webview_window("overlay") {
+                        overlay::show_overlay(&window, origin, &group_config, OverlayOpening::Group);
                     }
                 }
                 TriggerCommand::UpdateSelection { selected } => {
@@ -246,7 +269,7 @@ pub(crate) fn drain_mouse_moves(
 mod tests {
     use super::*;
     use crate::config::Direction;
-    use crate::input::{Point, TriggerCommand};
+    use crate::input::{Point, TriggerCommand, TriggerState};
 
     #[test]
     fn safety_tick_cancel_wins_over_regular_event_command() {

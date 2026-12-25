@@ -83,3 +83,12 @@ export function validateActionValue(type: string, value: string): string | null 
   }
   return null;
 }
+
+/// The first problem in the steps of a sequence, with the number of its step.
+export function validateSteps(steps: { type: string; value: string }[]): string | null {
+  for (const [i, step] of steps.entries()) {
+    const error = validateActionValue(step.type, step.value);
+    if (error) return `Step ${i + 1}: ${error}`;
+  }
+  return null;
+}

@@ -1,23 +1,34 @@
 //! Website preview assets (og:image + real site icon) for open_url actions.
 //!
 //! Assets are fetched once in the background (on save and at startup) and kept
-//! as raw files under `<orbit dir>/previews`; the overlay only checks the disk,
-//! so showing the overlay never waits on the network. SVG icons are displayed
-//! through <img>, where scripts inside them do not run.
+//! under `<orbit dir>/previews`; the overlay only checks the disk, so showing the
+//! overlay never waits on the network. SVG icons are displayed through <img>,
+//! where scripts inside them do not run. Raster og:images are shrunk first: the
+//! webview holds them decoded, so their resolution is what costs memory.
 
-use std::io::Read;
+use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use image::codecs::{jpeg::JpegEncoder, png::PngDecoder, webp::WebPDecoder};
+use image::metadata::Orientation;
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use tracing::{info, warn};
 
 use crate::app::get_orbit_dir;
+use crate::app_icons;
 use crate::config::{ActionConfig, AppConfig};
 
 const PAGE_LIMIT_BYTES: u64 = 1_000_000;
 const ASSET_LIMIT_BYTES: u64 = 4_000_000;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(6);
+/// og:images are drawn as a 128 CSS px circle: enough for 200 % scaling.
+const IMAGE_SHORT_SIDE: u32 = 256;
+const JPEG_QUALITY: u8 = 85;
+/// Decoding limits, because the files come from arbitrary sites.
+const DECODE_MAX_SIDE: u32 = 10_000;
+const DECODE_MAX_BYTES: u64 = 128_000_000;
 
 static REFRESH_RUNNING: AtomicBool = AtomicBool::new(false);
 
@@ -267,10 +278,107 @@ fn download_asset(agent: &ureq::Agent, dir: &Path, stem: &str, kind: &str, url: 
     if body.is_empty() {
         return Err("empty body".to_string());
     }
+    let shrunk = if kind == "image" { shrink_image(&body) } else { None };
+    let (body, ext) = shrunk.unwrap_or((body, ext));
+    store_asset(dir, stem, kind, ext, &body)
+}
+
+/// Write `<stem>-<kind>.<ext>` atomically and drop the same asset under any
+/// other extension, so a stem never keeps two files of one kind.
+pub(crate) fn store_asset(dir: &Path, stem: &str, kind: &str, ext: &str, body: &[u8]) -> Result<(), String> {
     let target = dir.join(format!("{stem}-{kind}.{ext}"));
-    let temp = target.with_extension("part");
-    std::fs::write(&temp, &body).map_err(|e| e.to_string())?;
-    std::fs::rename(&temp, &target).map_err(|e| e.to_string())
+    // Named so that cached_assets does not take a half-written file for an asset.
+    let temp = dir.join(format!("part-{stem}-{kind}"));
+    std::fs::write(&temp, body).map_err(|e| e.to_string())?;
+    std::fs::rename(&temp, &target).map_err(|e| e.to_string())?;
+
+    let prefix = format!("{stem}-{kind}.");
+    for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(&prefix) && entry.path() != target {
+            std::fs::remove_file(entry.path()).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// Re-encode an image whose shorter side exceeds IMAGE_SHORT_SIDE, as PNG when
+/// it has alpha and JPEG otherwise. None means keep the file as it is: small
+/// enough, animated, or not decodable (SVG included).
+fn shrink_image(bytes: &[u8]) -> Option<(Vec<u8>, &'static str)> {
+    let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
+    if is_animated(bytes, reader.format()?) {
+        return None;
+    }
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(DECODE_MAX_SIDE);
+    limits.max_image_height = Some(DECODE_MAX_SIDE);
+    limits.max_alloc = Some(DECODE_MAX_BYTES);
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder().ok()?;
+    let (width, height) = decoder.dimensions();
+    let short = width.min(height);
+    if short <= IMAGE_SHORT_SIDE || decoder.total_bytes() > DECODE_MAX_BYTES {
+        return None;
+    }
+    // Re-encoding drops the EXIF rotation, so it is applied to the pixels.
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let scaled = |side: u32| (f64::from(side) * f64::from(IMAGE_SHORT_SIDE) / f64::from(short)).round() as u32;
+    let mut image = DynamicImage::from_decoder(decoder).ok()?.resize_exact(
+        scaled(width),
+        scaled(height),
+        image::imageops::FilterType::Triangle,
+    );
+    image.apply_orientation(orientation);
+
+    let mut out = Cursor::new(Vec::new());
+    if image.color().has_alpha() {
+        image.into_rgba8().write_to(&mut out, ImageFormat::Png).ok()?;
+        Some((out.into_inner(), "png"))
+    } else {
+        JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY).encode_image(&image.into_rgb8()).ok()?;
+        Some((out.into_inner(), "jpg"))
+    }
+}
+
+/// GIFs always count as animated: a still one is not worth telling apart.
+fn is_animated(bytes: &[u8], format: ImageFormat) -> bool {
+    match format {
+        ImageFormat::Gif => true,
+        ImageFormat::WebP => WebPDecoder::new(Cursor::new(bytes)).is_ok_and(|d| d.has_animation()),
+        ImageFormat::Png => PngDecoder::new(Cursor::new(bytes)).is_ok_and(|d| d.is_apng().unwrap_or(false)),
+        _ => false,
+    }
+}
+
+/// Shrink og:images cached before shrinking existed. Only the header of each
+/// file is read unless it is oversized.
+fn shrink_cached_images(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+    for path in paths {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let Some((stem, ext)) = name.split_once("-image.") else {
+            continue;
+        };
+        if ext == "part" || !is_oversized(&path) {
+            continue;
+        }
+        let Some((body, ext)) = std::fs::read(&path).ok().and_then(|bytes| shrink_image(&bytes)) else {
+            continue;
+        };
+        match store_asset(dir, stem, "image", ext, &body) {
+            Ok(()) => info!("link preview {name} shrunk"),
+            Err(e) => warn!("shrinking link preview {name} failed: {e}"),
+        }
+    }
+}
+
+fn is_oversized(path: &Path) -> bool {
+    ImageReader::open(path)
+        .and_then(|reader| reader.with_guessed_format())
+        .is_ok_and(|reader| reader.into_dimensions().is_ok_and(|(w, h)| w.min(h) > IMAGE_SHORT_SIDE))
 }
 
 fn fetch_site(agent: &ureq::Agent, dir: &Path, site: &str) -> Result<(), String> {
@@ -291,11 +399,8 @@ fn fetch_site(agent: &ureq::Agent, dir: &Path, site: &str) -> Result<(), String>
 }
 
 fn site_urls(config: &AppConfig) -> Vec<String> {
-    let profile_actions = config.profiles.iter().flat_map(|p| p.actions.values());
     let mut urls: Vec<String> = config
-        .actions
-        .values()
-        .chain(profile_actions)
+        .all_actions()
         .filter_map(|action| match action {
             ActionConfig::OpenUrl { value, .. } => normalize_site_url(value),
             _ => None,
@@ -306,38 +411,52 @@ fn site_urls(config: &AppConfig) -> Vec<String> {
     urls
 }
 
-/// Cached site icon per raw open_url value, for the settings action grid.
-pub fn icon_paths(config: &AppConfig, dir: &Path) -> std::collections::HashMap<String, String> {
-    let profile_actions = config.profiles.iter().flat_map(|p| p.actions.values());
-    config
-        .actions
-        .values()
-        .chain(profile_actions)
+fn app_values(config: &AppConfig) -> Vec<String> {
+    let mut values: Vec<String> = config
+        .all_actions()
         .filter_map(|action| match action {
-            ActionConfig::OpenUrl { value, .. } => {
-                let site = normalize_site_url(value)?;
-                let icon = cached_assets(dir, &site).icon?;
-                Some((value.clone(), icon.to_string_lossy().into_owned()))
-            }
+            ActionConfig::OpenApp { value, .. } => Some(value.clone()),
             _ => None,
+        })
+        .collect();
+    values.sort();
+    values.dedup();
+    values
+}
+
+/// Cached real icon per raw open_url or open_app value, for the settings action grid.
+pub fn icon_paths(config: &AppConfig, dir: &Path) -> std::collections::HashMap<String, String> {
+    config
+        .all_actions()
+        .filter_map(|action| {
+            let (value, icon) = match action {
+                ActionConfig::OpenUrl { value, .. } => (value, cached_assets(dir, &normalize_site_url(value)?).icon?),
+                ActionConfig::OpenApp { value, .. } => (value, app_icons::cached_icon(dir, value)?),
+                _ => return None,
+            };
+            Some((value.clone(), icon.to_string_lossy().into_owned()))
         })
         .collect()
 }
 
-/// Fetch missing previews on a background thread. A refresh already running is
+/// Bring the cache up to date on a background thread: shrink old og:images,
+/// extract missing app icons, fetch missing site previews. A refresh already running is
 /// not doubled; the next save or start picks up anything it missed.
 pub fn refresh_in_background(config: &AppConfig) {
     let Some(dir) = previews_dir() else {
         return;
     };
     let urls = site_urls(config);
-    if urls.is_empty() || REFRESH_RUNNING.swap(true, Ordering::SeqCst) {
+    let apps = app_values(config);
+    if REFRESH_RUNNING.swap(true, Ordering::SeqCst) {
         return;
     }
     std::thread::spawn(move || {
         if let Err(e) = std::fs::create_dir_all(&dir) {
             warn!("link preview dir {dir:?}: {e}");
         } else {
+            shrink_cached_images(&dir);
+            app_icons::extract_missing(&dir, &apps);
             let agent = ureq::AgentBuilder::new()
                 .timeout(FETCH_TIMEOUT)
                 .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Orbit")
@@ -432,10 +551,89 @@ mod tests {
             crate::config::Direction::Down,
             ActionConfig::OpenUrl { label: "x".into(), value: "https://nocache.example".into() },
         );
+        let app_icon = dir.join(format!("{}-icon.png", cache_stem("app:wt.exe")));
+        std::fs::write(&app_icon, "png").unwrap();
+        config.actions.insert(
+            crate::config::Direction::Left,
+            ActionConfig::OpenApp { label: "t".into(), value: "WT.exe".into() },
+        );
         let map = icon_paths(&config, &dir);
-        assert_eq!(map.len(), 1);
+        assert_eq!(map.len(), 2);
+        assert_eq!(map.get("WT.exe").map(String::as_str), Some(app_icon.to_string_lossy().as_ref()));
         assert_eq!(map.get("youtube.com").map(String::as_str), Some(dir.join(format!("{stem}-icon.png")).to_string_lossy().as_ref()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn encoded(image: DynamicImage, format: ImageFormat) -> Vec<u8> {
+        let mut out = Cursor::new(Vec::new());
+        image.write_to(&mut out, format).unwrap();
+        out.into_inner()
+    }
+
+    fn shrunk_size(bytes: &[u8]) -> Option<(&'static str, u32, u32)> {
+        let (body, ext) = shrink_image(bytes)?;
+        let image = image::load_from_memory(&body).unwrap();
+        Some((ext, image.width(), image.height()))
+    }
+
+    #[test]
+    fn shrinking_keeps_the_aspect_and_never_enlarges() {
+        let wide = encoded(DynamicImage::new_rgb8(1200, 600), ImageFormat::Jpeg);
+        assert_eq!(shrunk_size(&wide), Some(("jpg", 512, 256)));
+        let tall = encoded(DynamicImage::new_rgba8(300, 900), ImageFormat::Png);
+        assert_eq!(shrunk_size(&tall), Some(("png", 256, 768)));
+        let small = encoded(DynamicImage::new_rgb8(900, 256), ImageFormat::Png);
+        assert_eq!(shrunk_size(&small), None);
+    }
+
+    #[test]
+    fn images_that_cannot_be_shrunk_are_kept() {
+        assert_eq!(shrink_image(b"<svg xmlns='http://www.w3.org/2000/svg'/>"), None);
+        assert_eq!(shrink_image(b"not an image"), None);
+        let gif = encoded(DynamicImage::new_rgba8(400, 400), ImageFormat::Gif);
+        assert_eq!(shrink_image(&gif), None);
+        let too_wide = encoded(DynamicImage::new_luma8(DECODE_MAX_SIDE + 1, 300), ImageFormat::Png);
+        assert_eq!(shrink_image(&too_wide), None);
+    }
+
+    #[test]
+    fn cached_images_are_shrunk_without_leaving_the_old_file() {
+        let dir = std::env::temp_dir().join(format!("orbit-shrink-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let big = encoded(DynamicImage::new_rgb8(1200, 630), ImageFormat::Png);
+        let small = encoded(DynamicImage::new_rgb8(200, 100), ImageFormat::Png);
+        std::fs::write(dir.join("aa-image.png"), &big).unwrap();
+        std::fs::write(dir.join("aa-icon.png"), &big).unwrap();
+        std::fs::write(dir.join("bb-image.png"), &small).unwrap();
+        std::fs::write(dir.join("cc-image.svg"), "<svg/>").unwrap();
+
+        shrink_cached_images(&dir);
+
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["aa-icon.png", "aa-image.jpg", "bb-image.png", "cc-image.svg"]);
+        assert_eq!(image::image_dimensions(dir.join("aa-image.jpg")).unwrap(), (488, 256));
+        assert_eq!(std::fs::read(dir.join("aa-icon.png")).unwrap(), big);
+        assert_eq!(std::fs::read(dir.join("bb-image.png")).unwrap(), small);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nested_sites_and_apps_are_collected() {
+        let mut config = crate::config::defaults::default_config();
+        config.actions.clear();
+        let steps = vec![
+            ActionConfig::OpenUrl { label: String::new(), value: "a.com".into() },
+            ActionConfig::OpenApp { label: String::new(), value: "wt.exe".into() },
+        ];
+        config
+            .actions
+            .insert(crate::config::Direction::Up, ActionConfig::Sequence { label: "s".into(), steps });
+        assert_eq!(site_urls(&config), ["https://a.com"]);
+        assert_eq!(app_values(&config), ["wt.exe"]);
     }
 
     #[test]

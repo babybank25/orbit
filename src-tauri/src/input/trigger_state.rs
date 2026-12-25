@@ -11,6 +11,10 @@ const MAX_OVERLAY_IDLE_MS: u64 = 30_000;
 /// ring". Farther out nothing is selected and a click closes the overlay.
 const TOGGLE_RING_MARGIN_PX: f64 = 32.0;
 
+/// Hold mode: resting on a group this long opens its wheel. Short enough to feel
+/// immediate, long enough to cross the slot on the way to another one.
+const GROUP_DWELL_MS: u64 = 250;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point {
     pub x: i32,
@@ -29,6 +33,9 @@ pub enum TriggerState {
         selected: Option<Direction>,
         /// Loop-clock time of the last input seen while visible.
         last_activity_ms: u64,
+        cursor: Point,
+        /// Loop-clock time when `selected` last changed.
+        selected_since_ms: u64,
     },
 }
 
@@ -38,6 +45,8 @@ pub enum TriggerCommand {
     ShowOverlay { origin: Point },
     UpdateSelection { selected: Option<Direction> },
     Execute { direction: Direction },
+    /// Replace the wheel with the group's own, centred on the cursor.
+    OpenGroup { direction: Direction, origin: Point },
     Cancel,
 }
 
@@ -50,6 +59,19 @@ pub struct TriggerStateMachine {
     /// Toggle mode: press opens, release keeps the overlay, left click executes.
     toggle_mode: bool,
     active_directions: Vec<Direction>,
+    /// Active directions that open a second wheel instead of running something.
+    group_directions: Vec<Direction>,
+}
+
+/// State of a wheel that has just opened with the cursor at its centre.
+fn opened_at(origin: Point, now_ms: u64) -> TriggerState {
+    TriggerState::OverlayVisible {
+        origin,
+        selected: None,
+        last_activity_ms: now_ms,
+        cursor: origin,
+        selected_since_ms: now_ms,
+    }
 }
 
 impl TriggerStateMachine {
@@ -71,6 +93,7 @@ impl TriggerStateMachine {
                 Direction::Left,
                 Direction::UpLeft,
             ],
+            group_directions: Vec::new(),
         }
     }
 
@@ -113,6 +136,15 @@ impl TriggerStateMachine {
         self.toggle_mode = toggle_mode;
     }
 
+    pub fn set_group_directions(&mut self, group_directions: Vec<Direction>) {
+        self.group_directions = group_directions;
+    }
+
+    fn open_group(&mut self, direction: Direction, origin: Point, now_ms: u64) -> TriggerCommand {
+        self.state = opened_at(origin, now_ms);
+        TriggerCommand::OpenGroup { direction, origin }
+    }
+
     /// Explicit close request (Esc): cancels a visible overlay, drops a pending one.
     pub fn dismiss(&mut self) -> TriggerCommand {
         let was_visible = matches!(self.state, TriggerState::OverlayVisible { .. });
@@ -128,11 +160,7 @@ impl TriggerStateMachine {
     pub fn start_activation(&mut self, origin: Point, timestamp_ms: u64) -> TriggerCommand {
         match self.state {
             TriggerState::Idle if self.toggle_mode => {
-                self.state = TriggerState::OverlayVisible {
-                    origin,
-                    selected: None,
-                    last_activity_ms: timestamp_ms,
-                };
+                self.state = opened_at(origin, timestamp_ms);
                 TriggerCommand::ShowOverlay { origin }
             }
             TriggerState::Idle => {
@@ -180,10 +208,12 @@ impl TriggerStateMachine {
             }
             TriggerState::OverlayVisible { .. } if self.toggle_mode => TriggerCommand::None,
             TriggerState::OverlayVisible { selected, .. } => {
-                let cmd = if let Some(direction) = *selected {
-                    TriggerCommand::Execute { direction }
-                } else {
-                    TriggerCommand::Cancel
+                let cmd = match *selected {
+                    // Released before the group opened: there is nothing to run.
+                    Some(direction) if !self.group_directions.contains(&direction) => {
+                        TriggerCommand::Execute { direction }
+                    }
+                    _ => TriggerCommand::Cancel,
                 };
                 self.state = TriggerState::Idle;
                 cmd
@@ -193,7 +223,7 @@ impl TriggerStateMachine {
 
     /// `now_ms` is the trigger loop clock; hook timestamps use another clock.
     pub fn handle_event(&mut self, event: &MouseEvent, now_ms: u64) -> TriggerCommand {
-        let TriggerState::OverlayVisible { origin, selected, .. } = self.state else {
+        let TriggerState::OverlayVisible { origin, selected, selected_since_ms, .. } = self.state else {
             return TriggerCommand::None;
         };
         match event.kind {
@@ -203,6 +233,9 @@ impl TriggerStateMachine {
                 let target = self.selection_at(origin, event.x, event.y);
                 self.state = TriggerState::Idle;
                 match target {
+                    Some(direction) if self.group_directions.contains(&direction) => {
+                        self.open_group(direction, Point { x: event.x, y: event.y }, now_ms)
+                    }
                     Some(direction) => TriggerCommand::Execute { direction },
                     None => TriggerCommand::Cancel,
                 }
@@ -218,6 +251,12 @@ impl TriggerStateMachine {
                     origin,
                     selected: new_selected,
                     last_activity_ms: now_ms,
+                    cursor: Point { x: event.x, y: event.y },
+                    selected_since_ms: if selected == new_selected {
+                        selected_since_ms
+                    } else {
+                        now_ms
+                    },
                 };
                 if selected != new_selected {
                     TriggerCommand::UpdateSelection {
@@ -240,15 +279,23 @@ impl TriggerStateMachine {
             } => {
                 if current_time_ms.saturating_sub(*started_at_ms) >= self.hold_ms {
                     let origin = *origin;
-                    self.state = TriggerState::OverlayVisible {
-                        origin,
-                        selected: None,
-                        last_activity_ms: current_time_ms,
-                    };
+                    self.state = opened_at(origin, current_time_ms);
                     TriggerCommand::ShowOverlay { origin }
                 } else {
                     TriggerCommand::None
                 }
+            }
+            TriggerState::OverlayVisible {
+                selected: Some(direction),
+                cursor,
+                selected_since_ms,
+                ..
+            } if !self.toggle_mode
+                && self.group_directions.contains(direction)
+                && current_time_ms.saturating_sub(*selected_since_ms) >= GROUP_DWELL_MS =>
+            {
+                let (direction, cursor) = (*direction, *cursor);
+                self.open_group(direction, cursor, current_time_ms)
             }
             TriggerState::OverlayVisible {
                 last_activity_ms, ..
@@ -690,5 +737,77 @@ mod tests {
                 prop_assert_eq!(cmd, TriggerCommand::None);
             }
         }
+    }
+
+    fn mouse(kind: MouseEventKind, x: i32, y: i32) -> MouseEvent {
+        MouseEvent { kind, x, y, timestamp_ms: 0, injected: false }
+    }
+
+    /// An open wheel at 100,100 with a group on the right and an action on the left.
+    fn wheel_with_group(toggle: bool) -> TriggerStateMachine {
+        let mut sm = TriggerStateMachine::new(100, 20.0, 8);
+        sm.update_config(100, 20.0, 8, 96.0, vec![Direction::Left, Direction::Right]);
+        sm.set_group_directions(vec![Direction::Right]);
+        sm.set_toggle_mode(toggle);
+        sm.start_activation(Point { x: 100, y: 100 }, 0);
+        sm.tick(100);
+        sm
+    }
+
+    #[test]
+    fn hold_opens_a_group_after_resting_on_it() {
+        let mut sm = wheel_with_group(false);
+        sm.handle_event(&mouse(MouseEventKind::Move, 180, 100), 1000);
+        sm.handle_event(&mouse(MouseEventKind::Move, 190, 100), 1200);
+        assert_eq!(sm.tick(1249), TriggerCommand::None);
+        let origin = Point { x: 190, y: 100 };
+        assert_eq!(
+            sm.tick(1250),
+            TriggerCommand::OpenGroup { direction: Direction::Right, origin }
+        );
+        // The new wheel starts with nothing selected: releasing cancels.
+        sm.set_group_directions(Vec::new());
+        assert_eq!(sm.tick(2000), TriggerCommand::None);
+        assert_eq!(sm.end_activation(), TriggerCommand::Cancel);
+    }
+
+    #[test]
+    fn hold_measures_directions_from_the_group_wheel_centre() {
+        let mut sm = wheel_with_group(false);
+        sm.handle_event(&mouse(MouseEventKind::Move, 190, 100), 1000);
+        sm.tick(1250);
+        sm.set_group_directions(Vec::new());
+        sm.handle_event(&mouse(MouseEventKind::Move, 130, 100), 1300);
+        assert_eq!(
+            sm.end_activation(),
+            TriggerCommand::Execute { direction: Direction::Left }
+        );
+    }
+
+    #[test]
+    fn hold_release_on_an_unopened_group_cancels() {
+        let mut sm = wheel_with_group(false);
+        sm.handle_event(&mouse(MouseEventKind::Move, 190, 100), 1000);
+        assert_eq!(sm.end_activation(), TriggerCommand::Cancel);
+    }
+
+    #[test]
+    fn resting_on_a_plain_action_opens_nothing() {
+        let mut sm = wheel_with_group(false);
+        sm.handle_event(&mouse(MouseEventKind::Move, 10, 100), 1000);
+        assert_eq!(sm.tick(5000), TriggerCommand::None);
+    }
+
+    #[test]
+    fn toggle_opens_a_group_by_click_only() {
+        let mut sm = wheel_with_group(true);
+        sm.handle_event(&mouse(MouseEventKind::Move, 190, 100), 1000);
+        assert_eq!(sm.tick(5000), TriggerCommand::None);
+        let origin = Point { x: 190, y: 100 };
+        assert_eq!(
+            sm.handle_event(&mouse(MouseEventKind::ButtonDown(MouseButton::Left), 190, 100), 5100),
+            TriggerCommand::OpenGroup { direction: Direction::Right, origin }
+        );
+        assert!(matches!(sm.state(), TriggerState::OverlayVisible { .. }));
     }
 }

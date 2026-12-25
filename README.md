@@ -5,11 +5,15 @@ English | [ไทย](docs/README.th.md) | [简体中文](docs/README.zh-CN.md) 
 Orbit is a radial menu for Windows. Press a mouse or keyboard trigger anywhere,
 move towards one of eight directions, and Orbit runs what you put there.
 
-<img src="docs/images/wheel.png" alt="The Orbit wheel open with Terminal selected" width="480">
+<img src="docs/images/demo.gif" alt="Holding the trigger opens the wheel, resting on a group opens its own wheel, and releasing on Terminal starts it" width="640">
 
 ## What it does
 
 - Each direction opens a website, an app or a folder, presses a hotkey, or pastes text.
+  It can also change the volume, control media, take a screenshot or lock the PC.
+- A group opens a second wheel: rest on it in Hold mode, click it in Toggle mode.
+- One direction can run up to ten steps in order, such as opening everything for a project.
+- Pasted text can contain `{date}`, `{time}` and `{clipboard}`.
 - The trigger can be left + right click, a double right click, the middle or side
   buttons, Ctrl, Alt or Shift with a mouse button, or a keyboard shortcut.
   With a modifier and a mouse button, either one can go first.
@@ -22,7 +26,7 @@ move towards one of eight directions, and Orbit runs what you put there.
 
 <img src="docs/images/settings.png" alt="Settings page: trigger, number of directions, radius and animation speed" width="720">
 
-The screenshots use a sample configuration.
+The recording and the screenshots use a sample configuration.
 
 ## Install
 
@@ -57,6 +61,9 @@ Settings are in `%APPDATA%\Orbit\config.json`. You can export and import them fr
 the Actions page. App and folder paths accept environment variables such as
 `%USERPROFILE%\Downloads`, so one config works on several machines.
 
+Orbit 0.1.1 and older cannot read a config that uses groups, steps or system commands:
+they replace it with the defaults and keep a copy in `config.corrupt.json`.
+
 An exported config contains everything you typed, including text snippets. Read it
 before you share it.
 
@@ -66,7 +73,7 @@ Orbit has no account and no telemetry. You should still know that:
 
 - It installs global mouse and keyboard hooks to notice the trigger. Keystrokes are not logged.
 - For each website you add, it downloads the page, its icon and its preview image,
-  and caches them in `%APPDATA%\Orbit\previews`.
+  and caches them in `%APPDATA%\Orbit\previews`, along with the icons of your apps.
 - Styles and fonts are bundled, so the interface works offline.
 - Logs in `%APPDATA%\Orbit\logs` can contain action labels, website addresses, app
   names and local paths. Check them before you attach them to an issue.
@@ -86,6 +93,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 | `src-tauri/src/hook.rs` | Global mouse and keyboard hooks |
 | `src-tauri/src/input/`, `trigger_loop.rs` | Trigger state machine and its loop |
 | `src-tauri/src/runner.rs` | Runs the selected action |
+| `src-tauri/src/overlay_memory.rs`, `settings_window.rs` | Suspend the hidden wheel, create settings on demand |
 | `src-tauri/src/config/` | Config model, defaults, validation and loading |
 | `tests/` | Frontend tests |
 

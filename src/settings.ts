@@ -1,10 +1,13 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { validateActionValue } from "./actionValueValidation";
+import { glyphHtml } from "./actionGlyphs";
+import { PASTE_HINT, STEP_TYPES, SYSTEM_COMMANDS, VALUE_HINT, type ActionConfig, type ActionStep, type GroupAction } from "./actionTypes";
+import { validateActionValue, validateSteps } from "./actionValueValidation";
 import { validateShortcut } from "./shortcutValidation";
 import { escapeHtml } from "./htmlEscape";
 import { enhanceSelects } from "./iosSelect";
 import { humanizeShortcut, normalizeShortcut, shortcutFromKeyboardEvent } from "./shortcutUtils";
+import { addStep, fillOptions, readSteps, renderSteps } from "./stepsEditor";
 
 interface TriggerConfig { trigger_type: string; hold_ms: number; deadzone_px: number; }
 interface OverlayConfig {
@@ -23,12 +26,6 @@ interface ActivationModifierMouse {
   modifier: ActivationModifierKey;
   mouse_button: ActivationMouseButton;
 }
-type ActionConfig =
-  | { type: "open_url"; label: string; value: string }
-  | { type: "open_app"; label: string; value: string }
-  | { type: "open_folder"; label: string; value: string }
-  | { type: "hotkey"; label: string; value: string }
-  | { type: "paste_text"; label: string; value: string };
 
 interface AppConfig {
   schema_version: number;
@@ -95,13 +92,8 @@ const TYPE_ICON: Record<string, string> = {
   paste_text: "content_paste",
 };
 
-const VALUE_HINT: Record<string, string> = {
-  open_url: "https://example.com",
-  open_app: "notepad.exe",
-  open_folder: "%USERPROFILE%\\Downloads",
-  hotkey: "ctrl+c",
-  paste_text: "your text here",
-};
+const BACK_ICON =
+  '<svg viewBox="0 0 24 24" class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6"/></svg>';
 
 const MOUSE_COMBO_LABEL: Record<ActivationMouseCombo, string> = {
   left_right_click: "Left Click + Right Click",
@@ -124,17 +116,48 @@ let isRecordingShortcut = false;
 // Which action set the Actions grid is editing: null = Default (global), else profile index.
 let activeProfileIndex: number | null = null;
 let editingProfileIndex: number | null = null;
+// Direction of the group whose actions the grid is editing, null at the top level.
+let openGroupDir: string | null = null;
 // Running-apps picker state.
 let pickerApps: RunningApp[] = [];
 let pickerSelected = new Set<string>();
 let pickerTargetInputId = "profile-apps";
 
-/// The action set currently being edited (global actions or the selected profile's).
-function currentActions(): Record<string, ActionConfig> {
+/// The selected action set (global actions or the selected profile's).
+function selectedActionSet(): Record<string, ActionConfig> {
   if (!config) return {};
   if (activeProfileIndex === null) return config.actions;
   const p = config.profiles[activeProfileIndex];
   return p ? p.actions : config.actions;
+}
+
+function openGroup(): GroupAction | null {
+  const action = openGroupDir ? selectedActionSet()[openGroupDir] : undefined;
+  return action?.type === "group" ? action : null;
+}
+
+/// The actions the grid is editing: those of the open group, else the selected set.
+function currentActions(): Record<string, ActionConfig> {
+  return openGroup()?.actions ?? selectedActionSet();
+}
+
+function enterGroup(dir: string) {
+  openGroupDir = dir;
+  renderGrid();
+  playGridEntrance();
+}
+
+/// Back to the top level. An open action modal belongs to a slot of the group, so it closes too.
+function leaveGroup() {
+  if (!openGroupDir) return;
+  openGroupDir = null;
+  closeModal();
+}
+
+function backToActionSet() {
+  leaveGroup();
+  renderGrid();
+  playGridEntrance();
 }
 
 let toastTimer: number | undefined;
@@ -168,7 +191,7 @@ function formatActivationSummary(source: Pick<AppConfig, "activation_trigger_typ
   }
 }
 
-// Raw open_url value -> cached real site icon path (filled in the background).
+// Raw open_url or open_app value -> cached real icon path (filled in the background).
 let siteIcons: Record<string, string> = {};
 
 async function refreshSiteIcons(): Promise<void> {
@@ -180,13 +203,48 @@ async function refreshSiteIcons(): Promise<void> {
   }
 }
 
+function renderGroupPath() {
+  const group = openGroup();
+  document.getElementById("group-path")!.classList.toggle("hidden", !group);
+  if (!group) return;
+  const profile = activeProfileIndex === null ? undefined : config?.profiles[activeProfileIndex];
+  document.getElementById("group-path-set")!.textContent = profile ? profile.name : "Default (all apps)";
+  document.getElementById("group-path-name")!.textContent = group.label;
+}
+
+function backCell(): HTMLElement {
+  const cell = document.createElement("button");
+  cell.type = "button";
+  cell.className = "aspect-square rounded-full border-2 border-white/10 flex flex-col items-center justify-center gap-1 bg-surface-container text-on-surface-variant hover:text-on-surface hover:border-white/20 transition-colors";
+  cell.innerHTML = `${BACK_ICON}<span class="text-2xs">Back</span>`;
+  cell.addEventListener("click", backToActionSet);
+  return cell;
+}
+
+function actionGlyph(action: ActionConfig): string {
+  const icon = action.type === "open_url" || action.type === "open_app" ? siteIcons[action.value] : undefined;
+  if (icon) return `<img src="${convertFileSrc(icon)}" alt="" class="w-7 h-7 object-contain rounded-md">`;
+  if (action.type === "system" || action.type === "sequence" || action.type === "group") {
+    const name = action.type === "system" ? action.value : action.type;
+    return `<span class="h-7 flex items-center text-xl text-on-surface">${glyphHtml(name)}</span>`;
+  }
+  return `<span class="material-symbols-outlined text-xl text-on-surface" style="font-variation-settings:'FILL' 0,'wght' 200">${TYPE_ICON[action.type] ?? "help"}</span>`;
+}
+
 function renderGrid() {
+  if (!openGroup()) openGroupDir = null;
+  renderGroupPath();
   const grid = document.getElementById("radial-grid")!;
   grid.innerHTML = "";
 
   GRID_LAYOUT.forEach((dir, i) => {
-    const cell = document.createElement("div");
+    const isBack = !dir && openGroupDir !== null;
+    const cell = isBack ? backCell() : document.createElement("div");
     cell.style.setProperty("--i", String(i));
+    if (isBack) {
+      grid.appendChild(cell);
+      return;
+    }
 
     if (!dir) {
       cell.className = "aspect-square rounded-full border-2 border-white/10 flex items-center justify-center bg-surface-container";
@@ -205,13 +263,8 @@ function renderGrid() {
     cell.dataset.dir = dir;
 
     if (isConfigured && action) {
-      const icon = TYPE_ICON[action.type] ?? "help";
-      const siteIcon = action.type === "open_url" ? siteIcons[action.value] : undefined;
-      const glyph = siteIcon
-        ? `<img src="${convertFileSrc(siteIcon)}" alt="" class="w-7 h-7 object-contain rounded-md">`
-        : `<span class="material-symbols-outlined text-xl text-on-surface" style="font-variation-settings:'FILL' 0,'wght' 200">${icon}</span>`;
       cell.innerHTML = `
-        ${glyph}
+        ${actionGlyph(action)}
         <p class="text-2xs font-semibold text-on-surface truncate w-full px-1">${escapeHtml(action.label)}</p>
         <p class="text-2xs text-on-surface-variant">${DIR_LABEL[dir] ?? dir}</p>
       `;
@@ -272,6 +325,7 @@ function renderSettingsPage() {
 
 async function reloadConfigFromBackend(): Promise<void> {
   config = await invoke<AppConfig>("get_config");
+  leaveGroup();
   renderGrid();
   renderActionsProfileSelect();
   renderTriggerFields();
@@ -332,23 +386,37 @@ function openModal(dir: string) {
   const labelEl = document.getElementById("modal-label") as HTMLInputElement;
   const valueEl = document.getElementById("modal-value") as HTMLInputElement;
 
-  if (action) {
-    typeEl.value = action.type;
-    labelEl.value = action.label;
-    valueEl.value = action.value;
-  } else {
-    typeEl.value = "open_url";
-    labelEl.value = "";
-    valueEl.value = "";
-  }
+  const commandEl = document.getElementById("modal-command") as HTMLSelectElement;
 
-  updateValueHint();
+  fillOptions(typeEl, { ...STEP_TYPES, sequence: "Multiple steps", ...(openGroupDir ? {} : { group: "Group" }) });
+  fillOptions(commandEl, SYSTEM_COMMANDS);
+  typeEl.value = action?.type ?? "open_url";
+  // Another type would drop the actions of the group.
+  typeEl.disabled = action?.type === "group" && Object.keys(action.actions).length > 0;
+  labelEl.value = action?.label ?? "";
+  const value = action && "value" in action ? action.value : "";
+  valueEl.value = action?.type === "system" ? "" : value;
+  if (action?.type === "system") commandEl.value = value;
+  renderSteps(action?.type === "sequence" ? action.steps : [{ type: "open_app", value: "" }]);
+
+  updateModalFields();
   modal.classList.remove("hidden");
   labelEl.focus();
 }
 
-function updateValueHint() {
+/// Show the fields that the chosen action type needs.
+function updateModalFields() {
   const type = (document.getElementById("modal-type") as HTMLSelectElement).value;
+  const isPlain = type !== "system" && type !== "sequence" && type !== "group";
+  document.getElementById("modal-value-field")!.classList.toggle("hidden", !isPlain);
+  document.getElementById("modal-command-field")!.classList.toggle("hidden", type !== "system");
+  document.getElementById("modal-steps-field")!.classList.toggle("hidden", type !== "sequence");
+  const group = type === "group" ? editedGroup() : null;
+  document.getElementById("modal-edit-group")!.classList.toggle("hidden", !group);
+  const note = document.getElementById("modal-hint")!;
+  note.textContent = modalNote(type, group);
+  note.classList.toggle("hidden", !note.textContent);
+
   const hint = VALUE_HINT[type] ?? "";
   (document.getElementById("modal-value") as HTMLInputElement).placeholder = hint;
   const labels: Record<string, string> = {
@@ -357,6 +425,72 @@ function updateValueHint() {
     paste_text: "Text to paste",
   };
   document.getElementById("modal-value-label")!.textContent = labels[type] ?? "Value";
+}
+
+function modalNote(type: string, group: GroupAction | null): string {
+  const pastes = type === "paste_text" || (type === "sequence" && readSteps().some((s) => s.type === "paste_text"));
+  if (pastes) return PASTE_HINT;
+  if (type !== "group") return "";
+  if (!group) return "Opens a second wheel with its own actions. Save to add them.";
+  const count = Object.keys(group.actions).length;
+  if (!count) return "Opens a second wheel with its own actions. It has none yet.";
+  return `Opens a second wheel with its own actions (${count} now). Clear the group to change its type.`;
+}
+
+/// The saved group in the slot that the modal edits, if there is one.
+function editedGroup(): GroupAction | null {
+  const action = editingDir ? currentActions()[editingDir] : undefined;
+  return action?.type === "group" ? action : null;
+}
+
+/// The action described by the modal, or null after showing what is wrong with it.
+function readModalAction(): ActionConfig | null {
+  const type = (document.getElementById("modal-type") as HTMLSelectElement).value;
+  const label = (document.getElementById("modal-label") as HTMLInputElement).value.trim();
+  if (!label) {
+    showToast("Label is required", true);
+    return null;
+  }
+  if (type === "group") return { type, label, actions: editedGroup()?.actions ?? {} };
+  if (type === "sequence") {
+    const steps = readSteps();
+    const stepError = validateSteps(steps);
+    if (stepError) showToast(stepError, true);
+    return stepError ? null : { type, label, steps };
+  }
+  const valueId = type === "system" ? "modal-command" : "modal-value";
+  const value = (document.getElementById(valueId) as HTMLInputElement | HTMLSelectElement).value.trim();
+  const valueError = validateActionValue(type, value);
+  if (valueError) showToast(valueError, true);
+  return valueError ? null : { type: type as ActionStep["type"], label, value };
+}
+
+async function saveModalAction(openGroupAfter: boolean) {
+  if (!config || !editingDir) return;
+  const dir = editingDir;
+  const action = readModalAction();
+  if (!action) return;
+  const isNewGroup = action.type === "group" && !editedGroup();
+  currentActions()[dir] = action;
+  const saved = await saveConfig();
+  if (saved) {
+    closeModal();
+    if (isNewGroup || openGroupAfter) return enterGroup(dir);
+  }
+  renderGrid();
+}
+
+/// Open the actions of the group in the modal, saving a changed label on the way.
+function editGroupActions() {
+  const group = editedGroup();
+  if (!group || !editingDir) return;
+  const dir = editingDir;
+  if ((document.getElementById("modal-label") as HTMLInputElement).value.trim() !== group.label) {
+    void saveModalAction(true);
+    return;
+  }
+  closeModal();
+  enterGroup(dir);
 }
 
 function closeModal() {
@@ -492,8 +626,10 @@ function renderProfiles() {
 }
 
 function adjustActiveProfileAfterRemoval(removed: number) {
-  if (activeProfileIndex === removed) activeProfileIndex = null;
-  else if (activeProfileIndex !== null && activeProfileIndex > removed) activeProfileIndex -= 1;
+  if (activeProfileIndex === removed) {
+    activeProfileIndex = null;
+    leaveGroup();
+  } else if (activeProfileIndex !== null && activeProfileIndex > removed) activeProfileIndex -= 1;
 }
 
 async function removeProfile(index: number) {
@@ -560,6 +696,7 @@ async function saveProfile() {
     closeProfileModal();
     renderProfiles();
     renderActionsProfileSelect();
+    renderGroupPath(); // it names the profile
   }
 }
 
@@ -838,7 +975,7 @@ async function init() {
 
   const win = getCurrentWindow();
   document.getElementById("btn-minimize")?.addEventListener("click", () => win.minimize());
-  document.getElementById("btn-close")?.addEventListener("click", () => win.hide());
+  document.getElementById("btn-close")?.addEventListener("click", () => win.close());
   document.getElementById("btn-zoom")?.addEventListener("click", () => win.toggleMaximize());
 
   document.querySelectorAll("[data-page]").forEach((el) => {
@@ -922,8 +1059,7 @@ async function init() {
     }
   });
 
-  // Import a config JSON file. The backend validates it via save_config; on
-  // failure saveConfig() reloads the previous config and surfaces the error.
+  // Import a config JSON file. On failure the current config stays in use.
   const importInput = document.getElementById("import-file-input") as HTMLInputElement | null;
   document.getElementById("btn-import-config")?.addEventListener("click", () => importInput?.click());
   importInput?.addEventListener("change", async () => {
@@ -932,26 +1068,27 @@ async function init() {
     if (!file) return;
     try {
       const parsed = JSON.parse(await file.text()) as AppConfig;
-      config = parsed;
-      activeProfileIndex = 0;
-      const saved = await saveConfig();
-      if (saved) {
-        renderProfiles();
-        renderActionsProfileSelect();
-        renderGrid();
-        renderTriggerFields();
-        renderSettingsPage();
-        renderDisabledApps();
-        void renderDashboard();
-        showToast("Config imported");
-      }
+      // Validated and saved by the backend before anything here uses it.
+      await invoke("save_config", { newConfig: parsed });
+      activeProfileIndex = null;
+      await reloadConfigFromBackend();
+      showToast("Config imported");
+      void refreshSiteIcons();
     } catch (e) {
       showToast("Invalid config file: " + String(e), true);
-      await reloadConfigFromBackend();
     }
   });
 
-  document.getElementById("modal-type")?.addEventListener("change", updateValueHint);
+  document.getElementById("group-path-set")?.addEventListener("click", backToActionSet);
+  document.getElementById("modal-type")?.addEventListener("change", updateModalFields);
+  document.getElementById("modal-steps")?.addEventListener("change", updateModalFields);
+  document.getElementById("modal-add-step")?.addEventListener("click", () => {
+    const row = addStep();
+    const list = row.parentElement!;
+    list.scrollTop = list.scrollHeight;
+    row.querySelector("input")?.focus();
+  });
+  document.getElementById("modal-edit-group")?.addEventListener("click", editGroupActions);
   document.getElementById("modal-cancel")?.addEventListener("click", closeModal);
   document.getElementById("modal")?.addEventListener("click", (e) => {
     if (e.target === document.getElementById("modal")) closeModal();
@@ -968,28 +1105,7 @@ async function init() {
     renderGrid();
   });
 
-  document.getElementById("modal-save")?.addEventListener("click", async () => {
-    if (!config || !editingDir) return;
-    const dir = editingDir;
-    const type = (document.getElementById("modal-type") as HTMLSelectElement).value;
-    const label = (document.getElementById("modal-label") as HTMLInputElement).value.trim();
-    const value = (document.getElementById("modal-value") as HTMLInputElement).value.trim();
-    if (!label) {
-      showToast("Label is required", true);
-      return;
-    }
-    const valueError = validateActionValue(type, value);
-    if (valueError) {
-      showToast(valueError, true);
-      return;
-    }
-    currentActions()[dir] = { type, label, value } as ActionConfig;
-    const saved = await saveConfig();
-    if (saved) {
-      closeModal();
-    }
-    renderGrid();
-  });
+  document.getElementById("modal-save")?.addEventListener("click", () => void saveModalAction(false));
 
   // Add-app: use inline modal instead of window.prompt()
   document.getElementById("btn-add-app")?.addEventListener("click", showAddAppModal);
@@ -1009,6 +1125,7 @@ async function init() {
   document.getElementById("actions-profile")?.addEventListener("change", (e) => {
     const v = (e.target as HTMLSelectElement).value;
     activeProfileIndex = v === "default" ? null : parseInt(v, 10);
+    leaveGroup();
     renderGrid();
     playGridEntrance();
   });

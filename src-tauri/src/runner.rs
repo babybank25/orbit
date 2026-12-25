@@ -1,5 +1,7 @@
 use crate::config::{ActionConfig, SystemCommand};
 use arboard::Clipboard;
+use once_cell::sync::Lazy;
+use std::sync::mpsc::{self, Sender};
 use std::time::Duration;
 use tracing::{error, info};
 
@@ -307,26 +309,16 @@ fn run_system_command(command: SystemCommand) -> Result<(), String> {
     Ok(())
 }
 
-/// Pause after a sequence step, so the next one meets a settled system: text
-/// needs the clipboard back first.
-fn delay_after_step(step: &ActionConfig) -> Duration {
-    match step {
-        ActionConfig::PasteText { .. } => CLIPBOARD_RESTORE_DELAY + Duration::from_millis(100),
-        _ => Duration::from_millis(150),
-    }
-}
+/// Pause between the steps of a sequence, so each one meets a settled system.
+const STEP_DELAY: Duration = Duration::from_millis(150);
 
-/// Steps run on their own thread: the pauses must not hold up the trigger loop.
 fn run_sequence(steps: &[ActionConfig]) {
-    let steps = steps.to_vec();
-    std::thread::spawn(move || {
-        for (index, step) in steps.iter().enumerate() {
-            if index > 0 {
-                std::thread::sleep(delay_after_step(&steps[index - 1]));
-            }
-            execute_action(step);
+    for (index, step) in steps.iter().enumerate() {
+        if index > 0 {
+            std::thread::sleep(STEP_DELAY);
         }
-    });
+        run_action(step);
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -351,20 +343,38 @@ fn run_paste_text(value: &str) -> Result<(), String> {
     enigo.key_up(Key::Control);
 
     // Restore the user's previous clipboard text shortly after the paste so Orbit
-    // does not permanently clobber the clipboard. Best-effort and non-blocking.
+    // does not permanently clobber the clipboard. Best-effort; the next action
+    // waits for it, or it would take the pasted text for the user's.
     if let Some(prev) = previous {
-        std::thread::spawn(move || {
-            std::thread::sleep(CLIPBOARD_RESTORE_DELAY);
-            if let Ok(mut cb) = Clipboard::new() {
-                let _ = cb.set_text(prev);
-            }
-        });
+        std::thread::sleep(CLIPBOARD_RESTORE_DELAY);
+        if let Ok(mut cb) = Clipboard::new() {
+            let _ = cb.set_text(prev);
+        }
     }
 
     Ok(())
 }
 
+/// One worker runs every action in order: overlapping ones would mix their
+/// keystrokes and restore each other's clipboard text.
+static ACTION_QUEUE: Lazy<Sender<ActionConfig>> = Lazy::new(|| {
+    let (sender, receiver) = mpsc::channel::<ActionConfig>();
+    std::thread::spawn(move || {
+        for action in receiver {
+            run_action(&action);
+        }
+    });
+    sender
+});
+
+/// Queue an action; returns at once, so the trigger loop is never held up.
 pub fn execute_action(action: &ActionConfig) {
+    if ACTION_QUEUE.send(action.clone()).is_err() {
+        error!("Action worker stopped");
+    }
+}
+
+fn run_action(action: &ActionConfig) {
     let result = match action {
         // URLs are opened verbatim: `%` there is percent-encoding.
         ActionConfig::OpenUrl { value, .. } => run_open_target(value),
@@ -430,12 +440,6 @@ mod tests {
             expand_text_variables("{date} {time}: {clipboard} {other} {", &now, "a {date}"),
             "2026-12-25 14:05: a {date} {other} {"
         );
-    }
-
-    #[test]
-    fn waits_for_the_clipboard_after_a_paste_step() {
-        let paste = ActionConfig::PasteText { label: String::new(), value: "x".into() };
-        assert!(delay_after_step(&paste) > CLIPBOARD_RESTORE_DELAY);
     }
 
     #[test]

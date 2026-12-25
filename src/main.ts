@@ -1,5 +1,5 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { glyphHtml } from "./actionGlyphs";
 import {
   applyOverlayConfigReload,
   applyOverlayHidden,
@@ -30,11 +30,6 @@ interface OverlayPayload {
   toggle_mode?: boolean;
 }
 
-interface OverlayPointerMovePayload {
-  x: number;
-  y: number;
-}
-
 interface OverlayConfig {
   items: number;
   radius_px: number;
@@ -49,7 +44,10 @@ type ActionConfig =
   | { type: "open_app"; label: string; value: string }
   | { type: "open_folder"; label: string; value: string }
   | { type: "hotkey"; label: string; value: string }
-  | { type: "paste_text"; label: string; value: string };
+  | { type: "paste_text"; label: string; value: string }
+  | { type: "system"; label: string; value: string }
+  | { type: "sequence"; label: string }
+  | { type: "group"; label: string };
 
 interface AppConfig {
   trigger: {
@@ -62,7 +60,8 @@ interface AppConfig {
 
 declare global {
   interface Window {
-    __orbitApplyOverlayPayload?: (payload: OverlayPayload, mode?: string) => void;
+    __orbitApplyOverlayPayload?: (payload: OverlayPayload, mode: OverlayMode) => void;
+    __orbitOverlayHidden?: () => void;
   }
 }
 
@@ -123,6 +122,16 @@ function degToRad(deg: number) {
   return (deg * Math.PI) / 180;
 }
 
+const TYPE_ICONS: Record<Exclude<ActionConfig["type"], "system">, string> = {
+  open_url: "language",
+  open_app: "apps",
+  open_folder: "folder_open",
+  hotkey: "keyboard",
+  paste_text: "content_paste",
+  sequence: "sequence",
+  group: "group",
+};
+
 function buildPayloadFromConfig(config: AppConfig): OverlayPayload {
   const order = config.overlay.items === 4
     ? ["up", "right", "down", "left"]
@@ -134,15 +143,7 @@ function buildPayloadFromConfig(config: AppConfig): OverlayPayload {
       return [];
     }
 
-    const icon = action.type === "open_url"
-      ? "language"
-      : action.type === "open_app"
-        ? "apps"
-        : action.type === "open_folder"
-          ? "folder_open"
-          : action.type === "hotkey"
-            ? "keyboard"
-            : "content_paste";
+    const icon = action.type === "system" ? action.value : TYPE_ICONS[action.type];
 
     // Rust fills the real preview detail on every show; bootstrap has none.
     return [{
@@ -230,7 +231,7 @@ function renderHub() {
   }
   hubBackdrop.style.backgroundImage = view.image ? `url("${convertFileSrc(view.image)}")` : "";
   menu.classList.toggle("has-backdrop", Boolean(view.image));
-  hubIcon.textContent = view.icon;
+  hubIcon.innerHTML = glyphHtml(view.icon);
   hubLabel.textContent = view.label;
   hubDetail.textContent = view.detail;
   hubDetail.hidden = view.detail.length === 0;
@@ -320,7 +321,7 @@ function renderItems(payload: OverlayPayload) {
     } else {
       icon = document.createElement("span");
       icon.className = "msr material-symbols-rounded";
-      icon.textContent = item.icon;
+      icon.innerHTML = glyphHtml(item.icon);
     }
 
     const label = document.createElement("span");
@@ -364,12 +365,17 @@ async function bootstrapMenu() {
   }
 }
 
-function applyOverlayPayload(payload: OverlayPayload, animateOpen: boolean) {
+// "show" opens the wheel, "group" replaces it with a group's own wheel, "update"
+// follows the selection and "reload" applies saved settings.
+type OverlayMode = "show" | "group" | "update" | "reload";
+
+function applyOverlayPayload(payload: OverlayPayload, mode: OverlayMode) {
   applyOverlaySettings(payload);
-  const wasVisible = isVisible;
-  applyState(applyOverlayShowUpdate({ isVisible, hoveredItemId }, payload));
+  const opens = mode === "group" || (mode === "show" && !isVisible);
+  const nextState = mode === "reload" ? applyOverlayConfigReload : applyOverlayShowUpdate;
+  applyState(nextState({ isVisible, hoveredItemId }, payload));
   renderItems(payload);
-  if (animateOpen && !wasVisible) {
+  if (opens) {
     menu.style.animation = "";
     void menu.offsetWidth;
     const root = document.documentElement;
@@ -387,30 +393,10 @@ function applyOverlayPayload(payload: OverlayPayload, animateOpen: boolean) {
   }
 }
 
-window.__orbitApplyOverlayPayload = (payload: OverlayPayload, mode?: string) => {
-  applyOverlayPayload(payload, mode === "show");
-};
+// Rust calls these through eval: this window has no permission to listen to events.
+window.__orbitApplyOverlayPayload = applyOverlayPayload;
 
-// Listen for overlay updates from Rust
-listen<OverlayPayload>("overlay-update", (event) => {
-  applyOverlayPayload(event.payload, true);
-});
-
-listen<OverlayPayload>("overlay-config-reload", (event) => {
-  applyOverlaySettings(event.payload);
-  applyState(applyOverlayConfigReload({ isVisible, hoveredItemId }, event.payload));
-  renderItems(event.payload);
-});
-
-listen<OverlayPointerMovePayload>("overlay-pointer-move", (event) => {
-  if (isVisible) {
-    updateHover(event.payload.x, event.payload.y);
-  }
-});
-
-// Reset animation state when overlay is hidden by Rust
-// This ensures menuIn plays every time the overlay is shown, not just the first time
-listen<void>("overlay-hidden", () => {
+window.__orbitOverlayHidden = () => {
   applyState(applyOverlayHidden({ isVisible, hoveredItemId }));
   selectedItemId = null;
   setHoveredItem(null);
@@ -418,6 +404,6 @@ listen<void>("overlay-hidden", () => {
   menu.style.animation = "";
   window.clearTimeout(openingTimer);
   menu.classList.remove("opening");
-});
+};
 
 void bootstrapMenu();

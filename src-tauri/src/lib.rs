@@ -1,4 +1,5 @@
 pub mod app;
+pub mod app_icons;
 pub mod apps;
 pub mod commands;
 pub mod config;
@@ -8,14 +9,16 @@ pub mod input;
 pub mod logging;
 pub mod link_preview;
 mod overlay;
+mod overlay_memory;
 pub mod runner;
+mod settings_window;
 pub mod tray;
 pub mod trigger_loop;
 
 use fs2::FileExt;
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
-use tauri::{Manager, WindowEvent};
+use tauri::Manager;
 use tracing::{error, info};
 use windows::core::PWSTR;
 use windows::Win32::Foundation::CloseHandle;
@@ -35,20 +38,6 @@ const AUTOSTART_ARG: &str = "--orbit-autostart";
 
 fn launched_from_autostart_args(args: &[String]) -> bool {
     args.iter().any(|arg| arg == AUTOSTART_ARG)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MainWindowCloseAction {
-    HideToTray,
-    Ignore,
-}
-
-fn main_window_close_action(window_label: &str) -> MainWindowCloseAction {
-    if window_label == "main" {
-        MainWindowCloseAction::HideToTray
-    } else {
-        MainWindowCloseAction::Ignore
-    }
 }
 
 fn normalized_path(path: &Path) -> String {
@@ -251,11 +240,7 @@ pub fn run() {
             info!("Second Orbit instance blocked; focusing and unminimizing existing window");
             app::append_runtime_trace("single_instance.second_instance_received");
 
-            if let Some(main_window) = app.get_webview_window("main") {
-                let _ = main_window.unminimize();
-                let _ = main_window.show();
-                let _ = main_window.set_focus();
-            }
+            settings_window::open(app);
 
             if let Some(overlay_window) = app.get_webview_window("overlay") {
                 let _ = overlay_window.hide();
@@ -280,6 +265,7 @@ pub fn run() {
             if let Some(overlay_window) = app_handle.get_webview_window("overlay") {
                 let _ = overlay_window.hide();
                 overlay::setup_overlay(&overlay_window);
+                overlay_memory::sleep_after(&overlay_window, overlay_memory::STARTUP_SLEEP_DELAY);
                 app::append_runtime_trace("overlay.startup.hidden");
             } else {
                 tracing::error!("Overlay window not found during setup");
@@ -288,10 +274,7 @@ pub fn run() {
             trigger_loop::start(app_handle.handle().clone());
 
             if !launched_from_autostart {
-                if let Some(main_window) = app_handle.get_webview_window("main") {
-                    let _ = main_window.show();
-                    let _ = main_window.set_focus();
-                }
+                settings_window::open(app_handle.handle());
             } else {
                 app::append_runtime_trace("run.autostart.hidden_start");
             }
@@ -299,18 +282,6 @@ pub fn run() {
             info!("Orbit startup complete");
             app::append_runtime_trace("run.startup.complete");
             Ok(())
-        })
-        .on_window_event(|window, event| {
-            if main_window_close_action(window.label()) == MainWindowCloseAction::Ignore {
-                return;
-            }
-
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                info!("Main window close requested — hiding Orbit to tray");
-                app::append_runtime_trace("run.close_requested.hide_to_tray");
-                let _ = window.hide();
-                api.prevent_close();
-            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_config,
@@ -412,22 +383,6 @@ mod tests {
         let args = vec!["orbit.exe".to_string(), "--something-else".to_string()];
 
         assert!(!launched_from_autostart_args(&args));
-    }
-
-    #[test]
-    fn hides_main_window_to_tray_on_close_request() {
-        assert_eq!(
-            main_window_close_action("main"),
-            MainWindowCloseAction::HideToTray
-        );
-    }
-
-    #[test]
-    fn ignores_close_handling_for_non_main_windows() {
-        assert_eq!(
-            main_window_close_action("overlay"),
-            MainWindowCloseAction::Ignore
-        );
     }
 
     #[test]

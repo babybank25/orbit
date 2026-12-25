@@ -1,8 +1,9 @@
 use crate::app::append_runtime_trace;
 use crate::config::{ActionConfig, AppConfig, Direction, SystemCommand};
 use crate::input::Point;
+use crate::overlay_memory;
 use serde::Serialize;
-use tauri::{Emitter, PhysicalPosition, WebviewWindow};
+use tauri::{PhysicalPosition, WebviewWindow};
 use tracing::{error, info};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -22,14 +23,8 @@ pub struct OverlayItem {
     pub detail: String,
     /// Cached og:image file for open_url actions (see link_preview).
     pub image: Option<String>,
-    /// Cached real site icon file (SVG preferred) for open_url actions.
+    /// Cached real icon file: the site's (SVG preferred) or the program's.
     pub favicon: Option<String>,
-}
-
-#[derive(Clone, Serialize)]
-pub struct OverlayPointerMovePayload {
-    pub x: i32,
-    pub y: i32,
 }
 
 #[derive(Clone, Serialize)]
@@ -135,15 +130,21 @@ fn build_action_items(config: &AppConfig) -> Vec<OverlayItem> {
 }
 
 fn site_assets(action: &ActionConfig, previews: Option<&std::path::Path>) -> (Option<String>, Option<String>) {
-    let (ActionConfig::OpenUrl { value, .. }, Some(dir)) = (action, previews) else {
+    let Some(dir) = previews else {
         return (None, None);
     };
-    let Some(site) = crate::link_preview::normalize_site_url(value) else {
-        return (None, None);
-    };
-    let assets = crate::link_preview::cached_assets(dir, &site);
     let as_string = |p: std::path::PathBuf| p.to_string_lossy().into_owned();
-    (assets.image.map(as_string), assets.icon.map(as_string))
+    match action {
+        ActionConfig::OpenUrl { value, .. } => {
+            let Some(site) = crate::link_preview::normalize_site_url(value) else {
+                return (None, None);
+            };
+            let assets = crate::link_preview::cached_assets(dir, &site);
+            (assets.image.map(as_string), assets.icon.map(as_string))
+        }
+        ActionConfig::OpenApp { value, .. } => (None, crate::app_icons::cached_icon(dir, value).map(as_string)),
+        _ => (None, None),
+    }
 }
 
 fn build_action_items_with(config: &AppConfig, previews: Option<&std::path::Path>) -> Vec<OverlayItem> {
@@ -233,16 +234,6 @@ fn apply_overlay_payload<R: tauri::Runtime>(
     if let Err(e) = window.eval(script) {
         append_runtime_trace(&format!("{}.eval.err {}", event_name, e));
     }
-
-    let event = if mode == "reload" {
-        "overlay-config-reload"
-    } else {
-        "overlay-update"
-    };
-    if let Err(e) = window.emit(event, payload) {
-        error!("Failed to emit {}: {}", event, e);
-        append_runtime_trace(&format!("{}.emit.err {}", event_name, e));
-    }
 }
 
 pub fn setup_overlay(window: &WebviewWindow) {
@@ -294,21 +285,20 @@ pub fn calculate_overlay_window_position(origin: Point, scale_factor: f64) -> (i
     (origin.x - physical_half_size, origin.y - physical_half_size)
 }
 
-pub fn calculate_pointer_move_logical_offset(
-    origin: Point,
-    x: i32,
-    y: i32,
-    scale_factor: f64,
-) -> (i32, i32) {
-    let physical_half_size = (OVERLAY_HALF_SIZE as f64 * scale_factor).round() as i32;
-    let dx_phys = x - (origin.x - physical_half_size);
-    let dy_phys = y - (origin.y - physical_half_size);
-    let logical_x = (dx_phys as f64 / scale_factor).round() as i32;
-    let logical_y = (dy_phys as f64 / scale_factor).round() as i32;
-    (logical_x, logical_y)
+/// What a freshly shown wheel is; the page plays its opening motion for both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverlayOpening {
+    Wheel,
+    /// A group's wheel replacing the one on screen.
+    Group,
 }
 
-pub fn show_overlay(window: &WebviewWindow, origin: Point, config: &AppConfig) {
+pub fn show_overlay(
+    window: &WebviewWindow,
+    origin: Point,
+    config: &AppConfig,
+    opening: OverlayOpening,
+) {
     append_runtime_trace(&format!("overlay.show.begin {},{}", origin.x, origin.y));
     let scale_factor = monitor_scale_factor_at_point(window, origin);
     let (x, y) = calculate_overlay_window_position(origin, scale_factor);
@@ -319,6 +309,7 @@ pub fn show_overlay(window: &WebviewWindow, origin: Point, config: &AppConfig) {
     }
 
     let payload = overlay_payload(config, None);
+    overlay_memory::wake(window);
     if let Err(e) = window.show() {
         error!("Failed to show overlay: {}", e);
         append_runtime_trace(&format!("overlay.show.err {}", e));
@@ -326,7 +317,11 @@ pub fn show_overlay(window: &WebviewWindow, origin: Point, config: &AppConfig) {
         append_runtime_trace("overlay.show.ok");
     }
 
-    apply_overlay_payload(window, "overlay.show.payload", "show", payload);
+    let mode = match opening {
+        OverlayOpening::Wheel => "show",
+        OverlayOpening::Group => "group",
+    };
+    apply_overlay_payload(window, "overlay.show.payload", mode, payload);
 
     if let Err(e) = window.set_ignore_cursor_events(false) {
         error!("Failed to enable overlay hover events: {}", e);
@@ -334,18 +329,6 @@ pub fn show_overlay(window: &WebviewWindow, origin: Point, config: &AppConfig) {
     }
 }
 
-pub fn emit_pointer_move(window: &WebviewWindow, origin: Point, x: i32, y: i32) {
-    let scale_factor = monitor_scale_factor_at_point(window, origin);
-    let (logical_x, logical_y) = calculate_pointer_move_logical_offset(origin, x, y, scale_factor);
-
-    let payload = OverlayPointerMovePayload {
-        x: logical_x,
-        y: logical_y,
-    };
-    if let Err(e) = window.emit("overlay-pointer-move", payload) {
-        error!("Failed to emit overlay-pointer-move: {}", e);
-    }
-}
 pub fn update_overlay_selection(
     window: &WebviewWindow,
     config: &AppConfig,
@@ -356,6 +339,10 @@ pub fn update_overlay_selection(
 }
 
 pub fn reload_overlay_config<R: tauri::Runtime>(window: &WebviewWindow<R>, config: &AppConfig) {
+    // A hidden wheel may be suspended, and every show sends the full payload.
+    if !window.is_visible().unwrap_or(false) {
+        return;
+    }
     let payload = overlay_payload(config, None);
     apply_overlay_payload(window, "overlay.reload.payload", "reload", payload);
 }
@@ -365,9 +352,9 @@ pub fn hide_overlay(window: &WebviewWindow) {
     if let Err(e) = window.set_ignore_cursor_events(true) {
         append_runtime_trace(&format!("overlay.hide.ignore_cursor.err {}", e));
     }
-    // Notify frontend so it can reset animation state (isVisible flag)
-    if let Err(e) = window.emit("overlay-hidden", ()) {
-        append_runtime_trace(&format!("overlay.hide.event.err {}", e));
+    // Let the page reset its state, so the next show starts clean and animates.
+    if let Err(e) = window.eval("window.__orbitOverlayHidden && window.__orbitOverlayHidden();") {
+        append_runtime_trace(&format!("overlay.hide.eval.err {}", e));
     }
     let first_hide_failed = if let Err(e) = window.hide() {
         error!("Failed to hide overlay: {}", e);
@@ -390,6 +377,7 @@ pub fn hide_overlay(window: &WebviewWindow) {
             append_runtime_trace("overlay.hide.retry.ok");
         }
     }
+    overlay_memory::sleep_after(window, overlay_memory::SLEEP_DELAY);
 }
 
 #[cfg(test)]
@@ -464,6 +452,19 @@ mod tests {
         let hk = items.iter().find(|i| i.direction == "left").unwrap();
         assert_eq!(hk.favicon, None);
         assert_eq!(hk.image, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn app_items_carry_their_cached_icon() {
+        let dir = std::env::temp_dir().join(format!("orbit-overlay-app-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let icon = dir.join(format!("{}-icon.png", crate::link_preview::cache_stem("app:wt.exe")));
+        std::fs::write(&icon, "png").unwrap();
+        let app = |v: &str| ActionConfig::OpenApp { label: "x".into(), value: v.into() };
+        let icon = icon.to_string_lossy().into_owned();
+        assert_eq!(site_assets(&app("WT.exe"), Some(&dir)), (None, Some(icon)));
+        assert_eq!(site_assets(&app("other.exe"), Some(&dir)), (None, None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -591,27 +592,5 @@ mod tests {
         let (x200, y200) = calculate_overlay_window_position(origin, 2.0);
         assert_eq!(x200, 560);
         assert_eq!(y200, 360);
-    }
-
-    #[test]
-    fn pointer_move_logical_offset_converts_physical_delta_correctly() {
-        let origin = Point { x: 1000, y: 800 };
-
-        // At cursor origin, logical offset should always be (OVERLAY_HALF_SIZE, OVERLAY_HALF_SIZE)
-        for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
-            let (lx, ly) = calculate_pointer_move_logical_offset(origin, origin.x, origin.y, scale);
-            assert_eq!(lx, OVERLAY_HALF_SIZE, "failed for scale {}", scale);
-            assert_eq!(ly, OVERLAY_HALF_SIZE, "failed for scale {}", scale);
-        }
-
-        // At 150% scale, 30 physical pixels right should be 20 logical pixels right
-        let (lx, ly) = calculate_pointer_move_logical_offset(origin, origin.x + 30, origin.y, 1.5);
-        assert_eq!(lx, OVERLAY_HALF_SIZE + 20);
-        assert_eq!(ly, OVERLAY_HALF_SIZE);
-
-        // At 200% scale, 40 physical pixels down should be 20 logical pixels down
-        let (lx, ly) = calculate_pointer_move_logical_offset(origin, origin.x, origin.y + 40, 2.0);
-        assert_eq!(lx, OVERLAY_HALF_SIZE);
-        assert_eq!(ly, OVERLAY_HALF_SIZE + 20);
     }
 }

@@ -287,6 +287,12 @@
       <div class="flex-1 overflow-y-auto p-8">
         <!-- Radial grid 3x3 with compass layout -->
         <div class="max-w-2xl mx-auto">
+          <!-- Shown while the grid edits the actions of a group -->
+          <nav id="group-path" aria-label="Group" class="hidden flex items-center gap-1.5 mb-3 text-xs">
+            <button id="group-path-set" type="button" class="min-w-0 truncate text-on-surface-variant hover:text-on-surface transition-colors"></button>
+            <span class="text-on-surface-variant/50" aria-hidden="true">›</span>
+            <span id="group-path-name" class="min-w-0 truncate font-semibold text-on-surface"></span>
+          </nav>
           <div id="radial-grid" class="grid grid-cols-3 gap-3 mb-8">
             <!-- Populated by settings.ts -->
           </div>
@@ -535,11 +541,7 @@
       <div>
         <label class="block text-2xs text-on-surface-variant mb-1.5 uppercase tracking-wider">Action Type</label>
         <select id="modal-type" class="w-full bg-surface-container border border-white/10 rounded px-3 py-2 text-sm text-on-surface focus:outline-none focus:border-primary/50">
-          <option value="open_url">Open URL</option>
-          <option value="open_app">Open App</option>
-          <option value="open_folder">Open Folder</option>
-          <option value="hotkey">Hotkey</option>
-          <option value="paste_text">Paste Text</option>
+          <!-- Filled by settings.ts -->
         </select>
       </div>
       <div>
@@ -547,11 +549,26 @@
         <input id="modal-label" type="text" placeholder="e.g. ChatGPT"
           class="w-full bg-surface-container border border-white/10 rounded px-3 py-2 text-sm text-on-surface placeholder-on-surface-variant/40 focus:outline-none focus:border-primary/50"/>
       </div>
-      <div>
+      <div id="modal-value-field">
         <label class="block text-2xs text-on-surface-variant mb-1.5 uppercase tracking-wider" id="modal-value-label">URL / Path / Hotkey</label>
         <input id="modal-value" type="text" placeholder="e.g. https://..."
           class="w-full bg-surface-container border border-white/10 rounded px-3 py-2 text-sm text-on-surface placeholder-on-surface-variant/40 font-mono focus:outline-none focus:border-primary/50"/>
       </div>
+      <div id="modal-command-field" class="hidden">
+        <label class="block text-2xs text-on-surface-variant mb-1.5 uppercase tracking-wider">Command</label>
+        <select id="modal-command" class="w-full"></select>
+      </div>
+      <div id="modal-steps-field" class="hidden">
+        <label class="block text-2xs text-on-surface-variant mb-0.5 uppercase tracking-wider">Steps</label>
+        <!-- The padding keeps focus rings inside the scroll area -->
+        <div id="modal-steps" class="max-h-[30vh] overflow-y-auto -mx-1 px-1 py-1 space-y-2"></div>
+        <button id="modal-add-step" type="button" class="mt-1.5 flex items-center gap-1.5 px-3 py-1.5 rounded text-xs text-primary border border-primary/30 hover:bg-primary/10 disabled:opacity-40 transition-colors">
+          <span class="material-symbols-outlined text-base thin">add</span>
+          Add step
+        </button>
+      </div>
+      <p id="modal-hint" class="text-2xs text-on-surface-variant/60 hidden"></p>
+      <button id="modal-edit-group" type="button" class="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs text-primary border border-primary/30 hover:bg-primary/10 transition-colors hidden">Edit actions</button>
     </div>
     <div class="flex justify-end gap-2 mt-5">
       <button id="modal-cancel" class="px-4 py-2 rounded text-sm text-on-surface-variant border border-white/10 hover:bg-white/5 transition-colors">Cancel</button>

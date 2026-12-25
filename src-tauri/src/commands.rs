@@ -33,7 +33,7 @@ pub fn get_config(state: State<Mutex<AppConfig>>) -> AppConfig {
     }
 }
 
-/// Raw open_url value -> cached real site icon path (may be empty while fetching).
+/// Raw open_url or open_app value -> cached real icon path (may be empty while fetching).
 #[tauri::command]
 pub fn get_site_icons(
     state: State<Mutex<AppConfig>>,
