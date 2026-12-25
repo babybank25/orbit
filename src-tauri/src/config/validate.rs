@@ -31,7 +31,15 @@ pub enum ConfigError {
     InvalidAnimationSpeed,
     #[error("Profile name cannot be empty")]
     EmptyProfileName,
+    #[error("A group cannot contain another group")]
+    NestedGroup,
+    #[error("A multi-step action needs 1 to 10 steps")]
+    InvalidStepCount,
+    #[error("A step cannot be a group or another multi-step action")]
+    InvalidStep,
 }
+
+pub const MAX_SEQUENCE_STEPS: usize = 10;
 
 const RESERVED_SHORTCUTS: &[&str] = &["ctrl+alt+delete", "alt+tab", "win+l", "ctrl+shift+esc"];
 const DISALLOWED_PLAIN_KEYS: &[&str] = &["a", "space", "enter", "tab"];
@@ -86,23 +94,52 @@ fn validate_activation_shortcut(raw: &str) -> Result<(), ConfigError> {
     }
 }
 
+/// An action placed on a wheel slot.
 fn validate_action(action: &ActionConfig) -> Result<(), ConfigError> {
+    if action.label().trim().is_empty() {
+        return Err(ConfigError::EmptyActionLabel);
+    }
     match action {
-        ActionConfig::OpenUrl { label, value }
-        | ActionConfig::OpenApp { label, value }
-        | ActionConfig::OpenFolder { label, value }
-        | ActionConfig::Hotkey { label, value }
-        | ActionConfig::PasteText { label, value } => {
-            if label.trim().is_empty() {
-                return Err(ConfigError::EmptyActionLabel);
+        ActionConfig::Group { actions, .. } => {
+            for nested in actions.values() {
+                if matches!(nested, ActionConfig::Group { .. }) {
+                    return Err(ConfigError::NestedGroup);
+                }
+                validate_action(nested)?;
             }
+            Ok(())
+        }
+        ActionConfig::Sequence { steps, .. } => {
+            if steps.is_empty() || steps.len() > MAX_SEQUENCE_STEPS {
+                return Err(ConfigError::InvalidStepCount);
+            }
+            steps.iter().try_for_each(validate_step)
+        }
+        single => validate_step(single),
+    }
+}
+
+/// An action that does one thing: a plain slot or a step of a sequence.
+fn validate_step(action: &ActionConfig) -> Result<(), ConfigError> {
+    match action {
+        ActionConfig::OpenUrl { value, .. }
+        | ActionConfig::OpenApp { value, .. }
+        | ActionConfig::OpenFolder { value, .. }
+        | ActionConfig::PasteText { value, .. } => {
             if value.trim().is_empty() {
                 return Err(ConfigError::EmptyActionValue);
             }
-            if let ActionConfig::Hotkey { .. } = action {
-                crate::runner::validate_hotkey_value(value)
-                    .map_err(|_| ConfigError::InvalidActionHotkey)?;
+        }
+        ActionConfig::Hotkey { value, .. } => {
+            if value.trim().is_empty() {
+                return Err(ConfigError::EmptyActionValue);
             }
+            crate::runner::validate_hotkey_value(value)
+                .map_err(|_| ConfigError::InvalidActionHotkey)?;
+        }
+        ActionConfig::System { .. } => {}
+        ActionConfig::Sequence { .. } | ActionConfig::Group { .. } => {
+            return Err(ConfigError::InvalidStep);
         }
     }
     Ok(())
@@ -152,6 +189,43 @@ mod tests {
     use super::*;
     use crate::config::defaults::default_config;
     use crate::config::model::ActionConfig;
+
+    fn config_with(json: &str) -> AppConfig {
+        let mut config = default_config();
+        config.actions.insert(
+            crate::config::model::Direction::Up,
+            serde_json::from_str(json).expect("valid action JSON"),
+        );
+        config
+    }
+
+    #[test]
+    fn accepts_groups_sequences_and_system_commands() {
+        for json in [
+            r#"{"type":"system","label":"Louder","value":"volume_up"}"#,
+            r#"{"type":"sequence","label":"Work","steps":[{"type":"open_app","value":"wt.exe"},{"type":"system","value":"volume_mute"}]}"#,
+            r#"{"type":"group","label":"Dev","actions":{"left":{"type":"open_app","label":"Term","value":"wt.exe"}}}"#,
+            r#"{"type":"group","label":"Empty","actions":{}}"#,
+        ] {
+            assert!(validate_config(&config_with(json)).is_ok(), "{json}");
+        }
+    }
+
+    #[test]
+    fn rejects_misplaced_or_invalid_nested_actions() {
+        let step = r#"{"type":"open_app","value":"wt.exe"}"#;
+        let eleven = vec![step; 11].join(",");
+        for json in [
+            r#"{"type":"group","label":"A","actions":{"up":{"type":"group","label":"B","actions":{}}}}"#.to_string(),
+            r#"{"type":"group","label":"A","actions":{"up":{"type":"open_app","value":"wt.exe"}}}"#.to_string(),
+            r#"{"type":"sequence","label":"S","steps":[]}"#.to_string(),
+            r#"{"type":"sequence","label":"S","steps":[{"type":"group","label":"B","actions":{}}]}"#.to_string(),
+            r#"{"type":"sequence","label":"S","steps":[{"type":"hotkey","value":"ctrl+nope"}]}"#.to_string(),
+            format!(r#"{{"type":"sequence","label":"S","steps":[{eleven}]}}"#),
+        ] {
+            assert!(validate_config(&config_with(&json)).is_err(), "{json}");
+        }
+    }
 
     #[test]
     fn accepts_default_config() {

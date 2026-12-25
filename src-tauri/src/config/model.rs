@@ -47,6 +47,14 @@ impl AppConfig {
         }
         self.actions.clone()
     }
+
+    /// Every action of the default set and all profiles, nested ones included.
+    pub fn all_actions(&self) -> impl Iterator<Item = &ActionConfig> {
+        self.actions
+            .values()
+            .chain(self.profiles.iter().flat_map(|p| p.actions.values()))
+            .flat_map(ActionConfig::flatten)
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -144,11 +152,88 @@ pub enum Direction {
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ActionConfig {
-    OpenUrl { label: String, value: String },
-    OpenApp { label: String, value: String },
-    OpenFolder { label: String, value: String },
-    Hotkey { label: String, value: String },
-    PasteText { label: String, value: String },
+    // Labels default to empty because the steps of a Sequence have none;
+    // validation still requires one on every wheel slot.
+    OpenUrl {
+        #[serde(default)]
+        label: String,
+        value: String,
+    },
+    OpenApp {
+        #[serde(default)]
+        label: String,
+        value: String,
+    },
+    OpenFolder {
+        #[serde(default)]
+        label: String,
+        value: String,
+    },
+    Hotkey {
+        #[serde(default)]
+        label: String,
+        value: String,
+    },
+    PasteText {
+        #[serde(default)]
+        label: String,
+        value: String,
+    },
+    System {
+        #[serde(default)]
+        label: String,
+        value: SystemCommand,
+    },
+    /// Runs its steps in order.
+    Sequence {
+        label: String,
+        steps: Vec<ActionConfig>,
+    },
+    /// Opens a second wheel with its own actions.
+    Group {
+        label: String,
+        actions: HashMap<Direction, ActionConfig>,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SystemCommand {
+    VolumeUp,
+    VolumeDown,
+    VolumeMute,
+    MediaPlayPause,
+    MediaNext,
+    MediaPrevious,
+    Screenshot,
+    LockScreen,
+}
+
+impl ActionConfig {
+    pub fn label(&self) -> &str {
+        match self {
+            ActionConfig::OpenUrl { label, .. }
+            | ActionConfig::OpenApp { label, .. }
+            | ActionConfig::OpenFolder { label, .. }
+            | ActionConfig::Hotkey { label, .. }
+            | ActionConfig::PasteText { label, .. }
+            | ActionConfig::System { label, .. }
+            | ActionConfig::Sequence { label, .. }
+            | ActionConfig::Group { label, .. } => label,
+        }
+    }
+
+    /// This action, the steps of a sequence and the actions inside a group.
+    pub fn flatten(&self) -> Vec<&ActionConfig> {
+        let nested: Vec<&ActionConfig> = match self {
+            ActionConfig::Sequence { steps, .. } => steps.iter().collect(),
+            ActionConfig::Group { actions, .. } => actions.values().collect(),
+            _ => Vec::new(),
+        };
+        std::iter::once(self)
+            .chain(nested.into_iter().flat_map(ActionConfig::flatten))
+            .collect()
+    }
 }
 
 #[cfg(test)]

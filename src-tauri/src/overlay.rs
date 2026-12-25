@@ -1,5 +1,5 @@
 use crate::app::append_runtime_trace;
-use crate::config::{ActionConfig, AppConfig, Direction};
+use crate::config::{ActionConfig, AppConfig, Direction, SystemCommand};
 use crate::input::Point;
 use serde::Serialize;
 use tauri::{Emitter, PhysicalPosition, WebviewWindow};
@@ -67,7 +67,28 @@ fn direction_to_icon(action: &ActionConfig) -> String {
         ActionConfig::OpenFolder { .. } => "folder_open".to_string(),
         ActionConfig::Hotkey { .. } => "keyboard".to_string(),
         ActionConfig::PasteText { .. } => "content_paste".to_string(),
+        ActionConfig::System { value, .. } => system_glyph(*value).to_string(),
+        ActionConfig::Sequence { .. } => "sequence".to_string(),
+        ActionConfig::Group { .. } => "group".to_string(),
     }
+}
+
+/// Glyph names in src/actionGlyphs.ts, equal to the config values.
+fn system_glyph(command: SystemCommand) -> &'static str {
+    match command {
+        SystemCommand::VolumeUp => "volume_up",
+        SystemCommand::VolumeDown => "volume_down",
+        SystemCommand::VolumeMute => "volume_mute",
+        SystemCommand::MediaPlayPause => "media_play_pause",
+        SystemCommand::MediaNext => "media_next",
+        SystemCommand::MediaPrevious => "media_previous",
+        SystemCommand::Screenshot => "screenshot",
+        SystemCommand::LockScreen => "lock_screen",
+    }
+}
+
+fn counted(count: usize, noun: &str) -> String {
+    format!("{} {}{}", count, noun, if count == 1 { "" } else { "s" })
 }
 
 /// Preview text for an action. paste_text stays empty on purpose so its
@@ -78,7 +99,9 @@ fn action_detail(action: &ActionConfig) -> String {
         ActionConfig::OpenApp { value, .. } => last_path_segment(value).to_string(),
         ActionConfig::OpenFolder { value, .. } => format!("…\\{}", last_path_segment(value)),
         ActionConfig::Hotkey { value, .. } => value.clone(),
-        ActionConfig::PasteText { .. } => String::new(),
+        ActionConfig::PasteText { .. } | ActionConfig::System { .. } => String::new(),
+        ActionConfig::Sequence { steps, .. } => counted(steps.len(), "step"),
+        ActionConfig::Group { actions, .. } => counted(actions.len(), "action"),
     }
 }
 
@@ -148,25 +171,21 @@ fn build_action_items_with(config: &AppConfig, previews: Option<&std::path::Path
         .into_iter()
         .filter_map(|dir| {
             config.actions.get(&dir).map(|action| {
-                let label = match action {
-                    ActionConfig::OpenUrl { label, .. }
-                    | ActionConfig::OpenApp { label, .. }
-                    | ActionConfig::OpenFolder { label, .. }
-                    | ActionConfig::Hotkey { label, .. }
-                    | ActionConfig::PasteText { label, .. } => label.clone(),
-                };
                 let action_type = match action {
                     ActionConfig::OpenUrl { .. } => "open_url",
                     ActionConfig::OpenApp { .. } => "open_app",
                     ActionConfig::OpenFolder { .. } => "open_folder",
                     ActionConfig::Hotkey { .. } => "hotkey",
                     ActionConfig::PasteText { .. } => "paste_text",
+                    ActionConfig::System { .. } => "system",
+                    ActionConfig::Sequence { .. } => "sequence",
+                    ActionConfig::Group { .. } => "group",
                 }
                 .to_string();
                 let (image, favicon) = site_assets(action, previews);
                 OverlayItem {
                     direction: direction_to_key(dir),
-                    label,
+                    label: action.label().to_string(),
                     action_type,
                     icon: direction_to_icon(action),
                     detail: action_detail(action),

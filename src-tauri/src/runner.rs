@@ -1,5 +1,6 @@
-use crate::config::ActionConfig;
+use crate::config::{ActionConfig, SystemCommand};
 use arboard::Clipboard;
+use std::time::Duration;
 use tracing::{error, info};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -228,6 +229,106 @@ fn run_hotkey(value: &str) -> Result<(), String> {
     action_result
 }
 
+/// How long the pasted text stays on the clipboard before the old text returns.
+const CLIPBOARD_RESTORE_DELAY: Duration = Duration::from_millis(400);
+
+/// Local date and time as ("2026-12-25", "14:05").
+#[cfg(target_os = "windows")]
+fn local_date_time() -> (String, String) {
+    let now = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    (
+        format!("{:04}-{:02}-{:02}", now.wYear, now.wMonth, now.wDay),
+        format!("{:02}:{:02}", now.wHour, now.wMinute),
+    )
+}
+
+/// Replace {date}, {time} and {clipboard}. One pass, so clipboard text that
+/// itself contains a variable is pasted as it is. Other braces are left alone.
+fn expand_text_variables(value: &str, now: &(String, String), clipboard: &str) -> String {
+    let variables = [
+        ("{date}", now.0.as_str()),
+        ("{time}", now.1.as_str()),
+        ("{clipboard}", clipboard),
+    ];
+    let mut expanded = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(start) = rest.find('{') {
+        expanded.push_str(&rest[..start]);
+        rest = &rest[start..];
+        match variables.iter().find(|(name, _)| rest.starts_with(name)) {
+            Some((name, text)) => {
+                expanded.push_str(text);
+                rest = &rest[name.len()..];
+            }
+            None => {
+                expanded.push('{');
+                rest = &rest[1..];
+            }
+        }
+    }
+    expanded.push_str(rest);
+    expanded
+}
+
+/// Windows moves the volume 2% per key press; one action moves it 10%.
+const VOLUME_KEY_PRESSES: usize = 5;
+
+#[cfg(target_os = "windows")]
+fn press_media_key(vk: u16, times: usize) {
+    use enigo::{Enigo, Key, KeyboardControllable};
+
+    let mut enigo = Enigo::new();
+    release_held_modifiers(&mut enigo, &[]);
+    for _ in 0..times {
+        enigo.key_click(Key::Raw(vk));
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn run_system_command(command: SystemCommand) -> Result<(), String> {
+    use windows::Win32::System::Shutdown::LockWorkStation;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_VOLUME_DOWN,
+        VK_VOLUME_MUTE, VK_VOLUME_UP,
+    };
+
+    match command {
+        SystemCommand::VolumeUp => press_media_key(VK_VOLUME_UP.0, VOLUME_KEY_PRESSES),
+        SystemCommand::VolumeDown => press_media_key(VK_VOLUME_DOWN.0, VOLUME_KEY_PRESSES),
+        SystemCommand::VolumeMute => press_media_key(VK_VOLUME_MUTE.0, 1),
+        SystemCommand::MediaPlayPause => press_media_key(VK_MEDIA_PLAY_PAUSE.0, 1),
+        SystemCommand::MediaNext => press_media_key(VK_MEDIA_NEXT_TRACK.0, 1),
+        SystemCommand::MediaPrevious => press_media_key(VK_MEDIA_PREV_TRACK.0, 1),
+        SystemCommand::Screenshot => return run_hotkey("win+shift+s"),
+        SystemCommand::LockScreen => {
+            return unsafe { LockWorkStation() }.map_err(|e| format!("Lock failed: {}", e));
+        }
+    }
+    Ok(())
+}
+
+/// Pause after a sequence step, so the next one meets a settled system: text
+/// needs the clipboard back first.
+fn delay_after_step(step: &ActionConfig) -> Duration {
+    match step {
+        ActionConfig::PasteText { .. } => CLIPBOARD_RESTORE_DELAY + Duration::from_millis(100),
+        _ => Duration::from_millis(150),
+    }
+}
+
+/// Steps run on their own thread: the pauses must not hold up the trigger loop.
+fn run_sequence(steps: &[ActionConfig]) {
+    let steps = steps.to_vec();
+    std::thread::spawn(move || {
+        for (index, step) in steps.iter().enumerate() {
+            if index > 0 {
+                std::thread::sleep(delay_after_step(&steps[index - 1]));
+            }
+            execute_action(step);
+        }
+    });
+}
+
 #[cfg(target_os = "windows")]
 fn run_paste_text(value: &str) -> Result<(), String> {
     use enigo::{Enigo, Key, KeyboardControllable};
@@ -236,8 +337,9 @@ fn run_paste_text(value: &str) -> Result<(), String> {
     // Best-effort snapshot of the current text clipboard so we can restore it
     // after pasting (non-text clipboard content cannot be preserved).
     let previous = clipboard.get_text().ok();
+    let text = expand_text_variables(value, &local_date_time(), previous.as_deref().unwrap_or(""));
     clipboard
-        .set_text(value)
+        .set_text(text)
         .map_err(|e| format!("Clipboard write failed: {}", e))?;
     // Release the clipboard handle before simulating the paste keystroke.
     drop(clipboard);
@@ -252,7 +354,7 @@ fn run_paste_text(value: &str) -> Result<(), String> {
     // does not permanently clobber the clipboard. Best-effort and non-blocking.
     if let Some(prev) = previous {
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(400));
+            std::thread::sleep(CLIPBOARD_RESTORE_DELAY);
             if let Ok(mut cb) = Clipboard::new() {
                 let _ = cb.set_text(prev);
             }
@@ -291,6 +393,17 @@ pub fn execute_action(action: &ActionConfig) {
                 Err("Paste text action is only implemented on Windows".to_string())
             }
         }
+        ActionConfig::System { value, .. } => {
+            info!("Running system command: {:?}", value);
+            run_system_command(*value)
+        }
+        ActionConfig::Sequence { steps, .. } => {
+            info!("Running {} steps", steps.len());
+            run_sequence(steps);
+            Ok(())
+        }
+        // The trigger loop opens groups as a wheel; there is nothing to run.
+        ActionConfig::Group { .. } => Ok(()),
     };
 
     if let Err(e) = result {
@@ -308,6 +421,21 @@ mod tests {
 
         assert_eq!(parsed.modifiers, vec!["ctrl", "shift"]);
         assert_eq!(parsed.key, "p");
+    }
+
+    #[test]
+    fn expands_text_variables_in_one_pass() {
+        let now = ("2026-12-25".to_string(), "14:05".to_string());
+        assert_eq!(
+            expand_text_variables("{date} {time}: {clipboard} {other} {", &now, "a {date}"),
+            "2026-12-25 14:05: a {date} {other} {"
+        );
+    }
+
+    #[test]
+    fn waits_for_the_clipboard_after_a_paste_step() {
+        let paste = ActionConfig::PasteText { label: String::new(), value: "x".into() };
+        assert!(delay_after_step(&paste) > CLIPBOARD_RESTORE_DELAY);
     }
 
     #[test]
