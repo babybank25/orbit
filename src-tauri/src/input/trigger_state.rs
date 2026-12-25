@@ -15,6 +15,14 @@ const TOGGLE_RING_MARGIN_PX: f64 = 32.0;
 /// immediate, long enough to cross the slot on the way to another one.
 const GROUP_DWELL_MS: u64 = 250;
 
+/// Toggle mode: clicks this soon after one wheel replaced another are the second
+/// half of a double click, not a choice in the new wheel.
+const SWITCH_GUARD_MS: u64 = 300;
+
+/// Hold mode: how far the cursor has to move in a group that has just opened
+/// under it before a slot is selected.
+const GROUP_START_MOVE_PX: f64 = 10.0;
+
 /// Hold mode: resting on the centre this long leaves a group. Longer than opening
 /// one, because the centre is also where a release cancels.
 const BACK_DWELL_MS: u64 = 500;
@@ -67,7 +75,7 @@ pub enum TriggerCommand {
     Repeat { direction: Direction },
     /// Positive steps are louder.
     AdjustVolume { steps: i32 },
-    /// Replace the wheel with the group's own, centred on the cursor.
+    /// Replace the wheel with the group's own, in the same place.
     OpenGroup { direction: Direction, origin: Point },
     /// Back from a group's wheel to the one it was opened from.
     CloseGroup { origin: Point },
@@ -99,6 +107,10 @@ pub struct TriggerStateMachine {
     /// The selected slot was already used by scrolling on it.
     scrolled: bool,
     back: BackRest,
+    /// When a click last replaced one wheel with another.
+    switched_ms: Option<u64>,
+    /// Hold mode: where the cursor rested when the group opened, until it moves.
+    group_opened_at: Option<Point>,
 }
 
 /// The button is down on a volume slot.
@@ -150,6 +162,8 @@ impl TriggerStateMachine {
             scroll_rest: 0,
             scrolled: false,
             back: BackRest::NotLeftYet,
+            switched_ms: None,
+            group_opened_at: None,
         }
     }
 
@@ -233,7 +247,13 @@ impl TriggerStateMachine {
         self.held_volume = None;
         self.scroll_rest = 0;
         self.scrolled = false;
-        self.back = BackRest::NotLeftYet;
+        self.back = if self.in_centre(origin, cursor.x, cursor.y) {
+            BackRest::NotLeftYet
+        } else {
+            BackRest::Away
+        };
+        self.switched_ms = None;
+        self.group_opened_at = None;
         self.state = TriggerState::OverlayVisible {
             origin,
             selected: None,
@@ -243,13 +263,22 @@ impl TriggerStateMachine {
         };
     }
 
-    fn open_group(&mut self, direction: Direction, origin: Point, now_ms: u64) -> TriggerCommand {
-        self.open_wheel(origin, origin, now_ms);
+    fn open_group(
+        &mut self,
+        direction: Direction,
+        origin: Point,
+        cursor: Point,
+        now_ms: u64,
+    ) -> TriggerCommand {
+        self.open_wheel(origin, cursor, now_ms);
+        self.switched_ms = Some(now_ms);
+        self.group_opened_at = (!self.toggle_mode).then_some(cursor);
         TriggerCommand::OpenGroup { direction, origin }
     }
 
     fn close_group(&mut self, origin: Point, cursor: Point, now_ms: u64) -> TriggerCommand {
         self.open_wheel(origin, cursor, now_ms);
+        self.switched_ms = Some(now_ms);
         TriggerCommand::CloseGroup { origin }
     }
 
@@ -298,6 +327,9 @@ impl TriggerStateMachine {
     /// outside the ring).
     fn selection_at(&self, origin: Point, x: i32, y: i32) -> Option<Direction> {
         if self.in_centre(origin, x, y) {
+            return None;
+        }
+        if self.group_opened_at.is_some_and(|at| distance(at, x, y) < GROUP_START_MOVE_PX * self.scale) {
             return None;
         }
         let ring_edge = (self.radius_px + TOGGLE_RING_MARGIN_PX) * self.scale;
@@ -372,9 +404,12 @@ impl TriggerStateMachine {
     /// A left click runs the slot under it. The centre of a group goes back; the
     /// centre of the main wheel and everything outside the ring closes.
     fn toggle_click(&mut self, origin: Point, at: Point, now_ms: u64) -> TriggerCommand {
+        if self.switched_ms.is_some_and(|since| now_ms.saturating_sub(since) < SWITCH_GUARD_MS) {
+            return TriggerCommand::None;
+        }
         match self.selection_at(origin, at.x, at.y) {
             Some(direction) if self.group_directions.contains(&direction) => {
-                self.open_group(direction, at, now_ms)
+                self.open_group(direction, origin, at, now_ms)
             }
             Some(direction) if self.repeatable_directions.contains(&direction) => {
                 self.held_volume = self.volume_directions.contains(&direction).then_some(HeldVolume {
@@ -406,6 +441,9 @@ impl TriggerStateMachine {
         now_ms: u64,
     ) -> TriggerCommand {
         let new_selected = self.selection_at(origin, at.x, at.y);
+        if new_selected.is_some() {
+            self.group_opened_at = None;
+        }
         self.back = match (self.in_centre(origin, at.x, at.y), self.back) {
             (true, BackRest::Away) => BackRest::RestingSince(now_ms),
             (true, unchanged) => unchanged,
@@ -468,7 +506,7 @@ impl TriggerStateMachine {
                         if self.group_directions.contains(&direction)
                             && now_ms.saturating_sub(selected_since_ms) >= GROUP_DWELL_MS
                         {
-                            return self.open_group(direction, cursor, now_ms);
+                            return self.open_group(direction, origin, cursor, now_ms);
                         }
                     }
                     if let (true, BackRest::RestingSince(since)) = (self.in_group, self.back) {
@@ -936,15 +974,45 @@ mod tests {
         sm.handle_event(&mouse(MouseEventKind::Move, 180, 100), 1000);
         sm.handle_event(&mouse(MouseEventKind::Move, 190, 100), 1200);
         assert_eq!(sm.tick(1249), TriggerCommand::None);
-        let origin = Point { x: 190, y: 100 };
+        let origin = Point { x: 100, y: 100 };
         assert_eq!(
             sm.tick(1250),
             TriggerCommand::OpenGroup { direction: Direction::Right, origin }
         );
-        // The new wheel starts with nothing selected: releasing cancels.
+        // The cursor already rests on one of the group's slots, which the user has
+        // not chosen yet: a tremor selects nothing and releasing cancels.
         sm.set_group_directions(Vec::new());
+        sm.place_wheel(origin, 1.0);
+        assert_eq!(sm.selected(), None);
+        assert_eq!(sm.handle_event(&mouse(MouseEventKind::Move, 193, 102), 1300), TriggerCommand::None);
         assert_eq!(sm.tick(2000), TriggerCommand::None);
         assert_eq!(sm.end_activation(), TriggerCommand::Cancel);
+    }
+
+    #[test]
+    fn hold_selects_in_a_group_once_the_cursor_really_moves() {
+        let mut sm = wheel_with_group(false);
+        sm.handle_event(&mouse(MouseEventKind::Move, 190, 100), 1000);
+        sm.tick(1250);
+        sm.set_group_directions(Vec::new());
+        sm.place_wheel(Point { x: 100, y: 100 }, 1.0);
+        assert_eq!(
+            sm.handle_event(&mouse(MouseEventKind::Move, 170, 100), 1300),
+            TriggerCommand::UpdateSelection { selected: Some(Direction::Right) }
+        );
+        assert_eq!(sm.end_activation(), TriggerCommand::Execute { direction: Direction::Right });
+    }
+
+    #[test]
+    fn hold_goes_back_when_moving_straight_from_the_group_slot_to_the_centre() {
+        let mut sm = wheel_with_group(false);
+        sm.handle_event(&mouse(MouseEventKind::Move, 190, 100), 1000);
+        sm.tick(1250);
+        sm.set_group_directions(Vec::new());
+        sm.set_in_group(true);
+        sm.handle_event(&mouse(MouseEventKind::Move, 100, 100), 1300);
+        let origin = Point { x: 100, y: 100 };
+        assert_eq!(sm.tick(1300 + BACK_DWELL_MS), TriggerCommand::CloseGroup { origin });
     }
 
     #[test]
@@ -953,7 +1021,7 @@ mod tests {
         sm.handle_event(&mouse(MouseEventKind::Move, 190, 100), 1000);
         sm.tick(1250);
         sm.set_group_directions(Vec::new());
-        sm.handle_event(&mouse(MouseEventKind::Move, 130, 100), 1300);
+        sm.handle_event(&mouse(MouseEventKind::Move, 60, 100), 1300);
         assert_eq!(
             sm.end_activation(),
             TriggerCommand::Execute { direction: Direction::Left }
@@ -979,7 +1047,7 @@ mod tests {
         let mut sm = wheel_with_group(true);
         sm.handle_event(&mouse(MouseEventKind::Move, 190, 100), 1000);
         assert_eq!(sm.tick(5000), TriggerCommand::None);
-        let origin = Point { x: 190, y: 100 };
+        let origin = Point { x: 100, y: 100 };
         assert_eq!(
             sm.handle_event(&mouse(MouseEventKind::ButtonDown(MouseButton::Left), 190, 100), 5100),
             TriggerCommand::OpenGroup { direction: Direction::Right, origin }
@@ -1234,5 +1302,30 @@ mod tests {
         );
         sm.update_config(180, 24.0, 4, 96.0, all_directions());
         assert_eq!(sm.items(), 4);
+    }
+
+    #[test]
+    fn a_double_click_on_a_group_does_not_run_the_slot_under_it() {
+        let mut sm = wheel_with_group(true);
+        sm.handle_event(&mouse(LEFT_DOWN, 190, 100), 1000);
+        sm.set_group_directions(Vec::new());
+        sm.place_wheel(Point { x: 100, y: 100 }, 1.0);
+        assert_eq!(sm.selected(), Some(Direction::Right), "lit, because a click runs it");
+        assert_eq!(sm.handle_event(&mouse(LEFT_DOWN, 190, 100), 1000 + SWITCH_GUARD_MS - 1), TriggerCommand::None);
+        assert_eq!(
+            sm.handle_event(&mouse(LEFT_DOWN, 190, 100), 1000 + SWITCH_GUARD_MS),
+            TriggerCommand::Execute { direction: Direction::Right }
+        );
+    }
+
+    #[test]
+    fn a_double_click_on_the_centre_of_a_group_only_goes_back() {
+        let mut sm = wheel_with_repeats(true);
+        sm.set_in_group(true);
+        let origin = Point { x: 100, y: 100 };
+        assert_eq!(sm.handle_event(&mouse(LEFT_DOWN, 100, 100), 200), TriggerCommand::CloseGroup { origin });
+        sm.set_in_group(false);
+        assert_eq!(sm.handle_event(&mouse(LEFT_DOWN, 100, 100), 350), TriggerCommand::None);
+        assert_eq!(sm.handle_event(&mouse(LEFT_DOWN, 100, 100), 900), TriggerCommand::Cancel);
     }
 }

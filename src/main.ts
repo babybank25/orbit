@@ -341,17 +341,19 @@ function applyOverlayPayload(payload: OverlayPayload, mode: OverlayMode) {
     payload = { ...payload, action_items, group_label, selected: hoveredItemId };
   }
   shownPayload = payload;
+  const replacesWheel = isVisible;
   applyOverlaySettings(payload);
   const nextState = mode === "reload" ? applyOverlayConfigReload : applyOverlayShowUpdate;
   applyState(nextState({ isVisible, hoveredItemId }, payload));
   renderItems(payload);
   if (mode === "show") {
-    playOpening();
+    playOpening(replacesWheel);
   }
 }
 
-function playOpening() {
-  menu.classList.remove("is-hidden", "opening");
+// Entering or leaving a group happens in place: only the slots move.
+function playOpening(replacesWheel: boolean) {
+  menu.classList.remove("is-hidden", "opening", "appearing");
   window.clearTimeout(openingTimer);
   const speed = parseInt(document.documentElement.style.getPropertyValue("--anim-speed"), 10);
   if (speed === 0) {
@@ -359,7 +361,8 @@ function playOpening() {
   }
   void menu.offsetWidth; // restarts the animations when one wheel replaces another
   menu.classList.add("opening");
-  openingTimer = window.setTimeout(() => menu.classList.remove("opening"), speed * 2);
+  menu.classList.toggle("appearing", !replacesWheel);
+  openingTimer = window.setTimeout(() => menu.classList.remove("opening", "appearing"), speed * 2);
 }
 
 // Rust calls these through eval: this window has no permission to listen to events.
@@ -378,7 +381,7 @@ window.__orbitOverlayHidden = () => {
   applyState(applyOverlayHidden({ isVisible, hoveredItemId }));
   window.clearTimeout(openingTimer);
   // Painted blank, or the next opening would flash this wheel for a frame.
-  menu.classList.remove("opening");
+  menu.classList.remove("opening", "appearing");
   menu.classList.add("is-hidden");
   renderHub();
 };

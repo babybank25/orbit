@@ -64,7 +64,7 @@
       will-change: transform, opacity;
     }
 
-    #menu.opening { animation: menuIn var(--anim-speed, 120ms) var(--ease-out) both; }
+    #menu.appearing { animation: menuIn var(--anim-speed, 120ms) var(--ease-out) both; }
     #menu.is-hidden { visibility: hidden; }
 
     @keyframes menuIn {
@@ -384,7 +384,7 @@
 
     /* ── Accessibility: respect user's motion preferences ──────────────── */
     @media (prefers-reduced-motion: reduce) {
-      #menu.opening, .hub-preview, #menu.opening .radial-item { animation: none !important; }
+      #menu.appearing, .hub-preview, #menu.opening .radial-item { animation: none !important; }
       .radial-item, .radial-item .msr, .radial-item .item-label, #lens, .hub {
         transition: none !important;
       }
