@@ -381,21 +381,49 @@ fn is_oversized(path: &Path) -> bool {
         .is_ok_and(|reader| reader.into_dimensions().is_ok_and(|(w, h)| w.min(h) > IMAGE_SHORT_SIDE))
 }
 
-fn fetch_site(agent: &ureq::Agent, dir: &Path, site: &str) -> Result<(), String> {
+/// Where to look for an icon: what the page declares, then the usual places.
+fn icon_candidates(declared: Option<String>, site: &str) -> Vec<String> {
+    let mut urls: Vec<String> = declared.into_iter().collect();
+    if let Some(origin) = origin(site) {
+        for path in ["/apple-touch-icon.png", "/favicon.ico"] {
+            let url = format!("{origin}{path}");
+            if !urls.contains(&url) {
+                urls.push(url);
+            }
+        }
+    }
+    urls
+}
+
+fn fetch_page_links(agent: &ureq::Agent, site: &str) -> Result<PreviewLinks, String> {
     let response = agent.get(site).call().map_err(|e| e.to_string())?;
     // Redirects (e.g. youtube.com -> www.youtube.com) change the base for relative links.
     let final_url = response.get_url().to_string();
     let page = read_limited(response, PAGE_LIMIT_BYTES).map_err(|e| e.to_string())?;
-    let links = find_preview_links(&String::from_utf8_lossy(&page), &final_url);
+    Ok(find_preview_links(&String::from_utf8_lossy(&page), &final_url))
+}
+
+fn fetch_site(agent: &ureq::Agent, dir: &Path, site: &str) -> Result<(), String> {
+    // Some sites (claude.ai) refuse their page to anything but a browser and
+    // still serve their icon.
+    let links = fetch_page_links(agent, site).unwrap_or_else(|e| {
+        warn!("link preview page for {site} failed: {e}");
+        PreviewLinks::default()
+    });
     let stem = cache_stem(site);
-    for (kind, url) in [("icon", links.icon), ("image", links.image)] {
-        if let Some(url) = url {
-            if let Err(e) = download_asset(agent, dir, &stem, kind, &url) {
-                warn!("link preview {kind} for {site} failed: {e}");
-            }
+    if let Some(url) = links.image {
+        if let Err(e) = download_asset(agent, dir, &stem, "image", &url) {
+            warn!("link preview image for {site} failed: {e}");
         }
     }
-    Ok(())
+    let mut last_error = "no icon address".to_string();
+    for url in icon_candidates(links.icon, site) {
+        match download_asset(agent, dir, &stem, "icon", &url) {
+            Ok(()) => return Ok(()),
+            Err(e) => last_error = e,
+        }
+    }
+    Err(format!("no icon: {last_error}"))
 }
 
 fn site_urls(config: &AppConfig) -> Vec<String> {
@@ -653,5 +681,66 @@ mod tests {
         assert_eq!(found.icon, Some(dir.join(format!("{stem}-icon.svg"))));
         assert_eq!(found.image, None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Answers each path from `routes` (status, type, body); anything else is a 404.
+    fn serve(routes: &'static [(&'static str, u16, &'static str, &'static str)]) -> String {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let site = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut reader = BufReader::new(stream);
+                let mut request = String::new();
+                reader.read_line(&mut request).unwrap();
+                let mut header = String::new();
+                while reader.read_line(&mut header).unwrap() > 2 {
+                    header.clear();
+                }
+                let path = request.split(' ').nth(1).unwrap();
+                let (status, mime, body) = routes
+                    .iter()
+                    .find(|route| route.0 == path)
+                    .map_or((404, "text/html", "no"), |r| (r.1, r.2, r.3));
+                write!(
+                    reader.get_mut(),
+                    "HTTP/1.1 {status} X\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        site
+    }
+
+    fn fetched_icon(site: &str) -> (Result<(), String>, Option<String>) {
+        let dir = std::env::temp_dir().join(format!("orbit-icon-test-{}", cache_stem(site)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let result = fetch_site(&ureq::Agent::new(), &dir, site);
+        let icon = cached_assets(&dir, site).icon.map(|path| std::fs::read_to_string(path).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+        (result, icon)
+    }
+
+    #[test]
+    fn a_site_that_refuses_its_page_still_gets_its_icon() {
+        let site = serve(&[("/", 403, "text/html", "no"), ("/apple-touch-icon.png", 200, "image/png", "touch")]);
+        assert_eq!(fetched_icon(&site), (Ok(()), Some("touch".into())));
+    }
+
+    #[test]
+    fn a_broken_declared_icon_falls_back_to_the_usual_places() {
+        let site = serve(&[
+            ("/", 200, "text/html", "<link rel=icon href=/gone.png>"),
+            ("/favicon.ico", 200, "image/x-icon", "ico"),
+        ]);
+        assert_eq!(fetched_icon(&site), (Ok(()), Some("ico".into())));
+    }
+
+    #[test]
+    fn a_site_without_any_icon_reports_it() {
+        let (result, icon) = fetched_icon(&serve(&[]));
+        assert!(result.is_err());
+        assert_eq!(icon, None);
     }
 }
